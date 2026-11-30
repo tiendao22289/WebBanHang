@@ -536,17 +536,51 @@
 .fin-exp-items { list-style: none; margin: 0; padding: 0; }
 .fin-exp-item { border-top: 1px solid #f1f5f9; }
 .fin-exp-item.bad { background: #fef2f2; }
-.fin-exp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; align-items: center; width: 100%; min-height: 44px; border: 0; background: none; padding: 6px 0; text-align: left; color: #111827; font: inherit; font-size: 14px; }
-div.fin-exp-row { grid-template-columns: minmax(0, 1fr) auto; }
-.fin-exp-row > b { white-space: nowrap; }
-.fin-exp-row > b.neg { color: #047857; }
-.fin-exp-main { display: grid; gap: 1px; min-width: 0; }
-.fin-exp-name { overflow-wrap: anywhere; }
-.fin-exp-when { display: inline-block; margin-right: 6px; color: #6b7280; font-size: 12px; font-variant-numeric: tabular-nums; }
-.fin-exp-sub { color: #6b7280; font-size: 12px; overflow-wrap: anywhere; }
-.fin-exp-bill { color: #047857; font-weight: 700; }
-.fin-exp-chev { color: #9ca3af; transition: transform .15s; }
+.fin-exp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 16px; grid-template-areas: "when amt chev" "name amt chev" "by by by" "note note note"; column-gap: 6px; align-items: center; width: 100%; min-height: 44px; border: 0; background: none; padding: 6px 0; text-align: left; color: #111827; font: inherit; font-size: 14px; }
+.fin-exp-when { grid-area: when; color: #6b7280; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fin-exp-when:empty { display: none; }
+.fin-exp-name { grid-area: name; overflow-wrap: anywhere; }
+.fin-exp-by { grid-area: by; color: #6b7280; font-size: 12px; overflow-wrap: anywhere; }
+.fin-exp-note { grid-area: note; color: #6b7280; font-size: 12px; overflow-wrap: anywhere; }
+.fin-exp-by:empty, .fin-exp-note:empty { display: none; }
+.fin-exp-amt { grid-area: amt; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.fin-exp-amt.neg { color: #047857; }
+.fin-exp-bill { color: #047857; font-weight: 700; font-size: 12px; }
+.fin-exp-chev { grid-area: chev; color: #9ca3af; transition: transform .15s; }
 .fin-exp-item.open .fin-exp-chev { transform: rotate(180deg); }
+.fin-exp-cols { display: none; }
+.fin-exp-all { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.fin-exp-all button { min-height: 36px; padding: 0 12px; border: 1px solid #d1d5db; border-radius: 8px; background: white; color: #374151; font-size: 13px; }
+
+/* Máy tính: trang rộng, tổng chi + nhóm bên trái (đứng yên khi cuộn), từng khoản thành bảng có cột. */
+@media (min-width: 1000px) {
+  .finance.wide { max-width: 1320px; }
+  .fin-exp-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  .fin-exp-bar .fin-exp-periods { width: 420px; }
+  .fin-exp-bar .fin-exp-nav { margin: 0; gap: 16px; }
+  .fin-exp-bar .fin-exp-nav b { min-width: 220px; font-size: 18px; }
+  .fin-exp-layout { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 20px; align-items: start; margin-top: 14px; }
+  .fin-exp-side { position: sticky; top: 12px; }
+  .fin-exp-groups > .fin-exp-group:first-child { margin-top: 0; }
+  .fin-exp-total > b { font-size: 30px; }
+  .fin-exp-summary button { min-height: 44px; font-size: 15px; }
+  .fin-exp-summary button:hover, .fin-exp-row:is(button):hover { background: #f8fafc; }
+  .fin-exp-group { padding: 14px 18px; }
+  .fin-exp-head span b { font-size: 17px; }
+  .fin-exp-head > b { font-size: 18px; }
+  .fin-exp-cols, .fin-exp-row { grid-template-columns: 110px minmax(0, 1.3fr) 150px minmax(0, 1.5fr) 130px 18px; grid-template-areas: "when name by note amt chev"; column-gap: 14px; }
+  .fin-exp-cols { display: grid; padding: 6px 0; border-bottom: 2px solid #e5e7eb; color: #6b7280; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .02em; }
+  .fin-exp-cols > span:nth-child(5) { text-align: right; }
+  .fin-exp-row { min-height: 40px; padding: 7px 4px; font-size: 14.5px; }
+  .fin-exp-when { font-size: 13.5px; color: #374151; }
+  .fin-exp-when:empty, .fin-exp-by:empty, .fin-exp-note:empty { display: block; }
+  .fin-exp-by, .fin-exp-note { font-size: 13.5px; }
+  .fin-exp-label { display: none; }
+  .fin-exp-amt { text-align: right; font-size: 15px; }
+  .fin-exp-items > .fin-exp-item:nth-child(even) { background: #fafafa; }
+  .fin-exp-lines { margin: 0 0 10px 124px; max-width: 640px; }
+  .fin-exp-lines li { font-size: 14px; }
+}
 .fin-exp-lines { list-style: none; margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: #f8fafc; }
 .fin-exp-lines li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; font-size: 13px; }
 .fin-exp-lines li span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
