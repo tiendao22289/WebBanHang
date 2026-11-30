@@ -404,7 +404,8 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
 export function payrollCost({ year, month, staff = [], configs = [], sessions = [], requests = [], violations = [], bonuses = [], rules = null, reviews = [], closes = [], hourlyRates = [], lateRules = [],
   closedDays = [], holidayPay = [], departures = [], returns = [], asOf = null, drinks = [] }) {
   // byDayStaff: lương mỗi ngày tách theo người { [ngày]: { [tên]: { name, amount } } } — Sổ thu chi bấm "Lương" để xem ai bao nhiêu.
-  const byDay = {}, byDayStaff = {};
+  // extraByStaff: phần thưởng − phạt − nước + chỉnh tháng của từng người { [id]: { name, amount } } (cộng lại = monthExtra).
+  const byDay = {}, byDayStaff = {}, extraByStaff = {};
   let monthExtra = 0;
   for (const p of staff) {
     const of = rows => rows.filter(r => r.staff_id === p.id);
@@ -425,9 +426,11 @@ export function payrollCost({ year, month, staff = [], configs = [], sessions = 
     // Số chốt trước khi có nước uống không có drinkAmt: lấy theo bảng (khoản tháng đã chốt không xoá / thêm được).
     const drinkAmt = closed ? (closed.drinkAmt ?? drunk.filter(d => Number(d.year) === year && Number(d.month) === month).reduce((a, d) => a + (Number(d.amount) || 0), 0))
       : live.drinkAmt;
-    monthExtra += (Number(settled.bonusAmt) || 0) - (Number(settled.vioAmt) || 0) - (Number(drinkAmt) || 0) + (Number(settled.monthAdjust) || 0);
+    const extra = (Number(settled.bonusAmt) || 0) - (Number(settled.vioAmt) || 0) - (Number(drinkAmt) || 0) + (Number(settled.monthAdjust) || 0);
+    monthExtra += extra;
+    if (extra) extraByStaff[`${p.id}`] = { name, amount: extra, bonus: Number(settled.bonusAmt) || 0, fines: Number(settled.vioAmt) || 0, drinks: Number(drinkAmt) || 0, adjust: Number(settled.monthAdjust) || 0 };
   }
-  return { byDay, byDayStaff, monthExtra };
+  return { byDay, byDayStaff, monthExtra, extraByStaff };
 }
 
 /**

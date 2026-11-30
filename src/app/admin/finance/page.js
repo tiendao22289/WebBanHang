@@ -1157,7 +1157,125 @@ function ItemsView({ month, today }) {
 // 4 tab theo việc: Hôm nay (việc trong ngày, chi trong ngày, chốt sổ) · Tháng (lãi lỗ, chi cố định,
 // danh sách ngày, báo cáo Zalo) · Món · Tra cứu.
 // Sổ thu chi = nơi ghi và kiểm; lãi / lỗ, các khoản chi cả tháng xem ở /thongke → Tháng (trước đây tab "Tháng" ở đây lặp lại).
-const VIEWS = [['today', 'Hôm nay'], ['costs', 'Chi phí'], ['items', 'Món'], ['search', 'Tra cứu']];
+// Tab "Khoản chi": từng khoản chi của ngày / tuần / tháng / năm, chia nhóm (đi chợ Sổ tay, loại Khác, gia vị, chi trong
+// ngày, lương, cố định, tab tự tạo). Tổng khớp số chi trang Hôm nay / Thống kê; ảnh bill Sổ tay bấm xem ngay.
+const EXPENSE_PERIODS = [['day', 'Ngày'], ['week', 'Tuần'], ['month', 'Tháng'], ['year', 'Năm']];
+const shiftPeriod = (period, date, n) => {
+  if (period === 'day') return shiftDay(date, n);
+  if (period === 'week') return shiftDay(date, 7 * n);
+  if (period === 'month') return `${shiftMonth(date.slice(0, 7), n)}-01`;
+  return `${Number(date.slice(0, 4)) + n}-01-01`;
+};
+const ddmm = d => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+function periodTitle(r) {
+  if (!r) return '';
+  if (r.period === 'day') return `${dayLabel(r.from)}/${r.from.slice(0, 4)}`;
+  if (r.period === 'week') return `Tuần ${ddmm(r.from)} – ${ddmm(r.to)}`;
+  if (r.period === 'month') return `Tháng ${r.from.slice(5, 7)}/${r.from.slice(0, 4)}`;
+  return `Năm ${r.from.slice(0, 4)}`;
+}
+
+function ExpenseItem({ item, showDate }) {
+  const [open, setOpen] = useState(false);
+  const lines = item.lines || [];
+  const bills = lines.filter(l => l.billUrl).length;
+  const when = [showDate && item.date && ddmm(item.date), item.at && clock(item.at)].filter(Boolean).join(' ');
+  const head = <>
+    <span className="fin-exp-main">
+      <span className="fin-exp-name">{when && <small className="fin-exp-when">{when}</small>}{item.name}</span>
+      {(item.by || item.note || bills > 0) && <small className="fin-exp-sub">{[item.by && `ghi: ${item.by}`, item.note].filter(Boolean).join(' · ')}{bills > 0 && <span className="fin-exp-bill"> 🧾 {bills} bill</span>}</small>}
+    </span>
+    <b className={item.amount < 0 ? 'neg' : ''}>{money(item.amount)}</b>
+  </>;
+  if (!lines.length) return <li className={`fin-exp-item${item.unmatched ? ' bad' : ''}`}><div className="fin-exp-row">{head}</div></li>;
+  return <li className={`fin-exp-item${open ? ' open' : ''}`}>
+    <button type="button" className="fin-exp-row" onClick={() => setOpen(o => !o)} aria-expanded={open}>{head}<ChevronDown size={14} className="fin-exp-chev" /></button>
+    {open && <ul className="fin-exp-lines">{lines.map((l, i) => <li key={i}>
+      <span>{/^\d{4}-\d{2}-\d{2}$/.test(l.name) ? dayLabel(l.name) : l.name}
+        {l.qty && l.price > 0 && <small> {l.qty} × {money(l.price)}</small>}
+        {l.billUrl && <a className="fin-note-bill" href={l.billUrl}>🧾 xem bill</a>}
+        {'billUrl' in l && !l.billUrl && <small className="fin-note-nobill"> ảnh bill đã quá hạn</small>}
+        {l.noBill && <small className="fin-note-nobill"> không bill: {l.noBill}</small>}</span>
+      <b>{money(l.amount)}</b>
+    </li>)}</ul>}
+  </li>;
+}
+
+function ExpensesView({ today, startDate }) {
+  const [period, setPeriod] = useState('day');
+  const [date, setDate] = useState(today);
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [open, setOpen] = useState({});
+  const ticket = useRef(0);
+  useEffect(() => {
+    try { const saved = localStorage.getItem('financeExpensePeriod'); if (EXPENSE_PERIODS.some(([k]) => k === saved)) setPeriod(saved); } catch { /* bỏ qua */ }
+  }, []);
+  async function load() {
+    const mine = ++ticket.current;
+    setBusy(true); setError('');
+    try {
+      const r = await api(`/api/admin/finance?expenses=${period}&date=${date > today ? today : date}`);
+      if (mine === ticket.current) { setData(r); setOpen({}); }
+    } catch (err) { if (mine === ticket.current) { setData(null); setError(err.message); } }
+    finally { if (mine === ticket.current) setBusy(false); }
+  }
+  useEffect(() => { load(); }, [period, date]);
+  function pick(next) {
+    setPeriod(next);
+    try { localStorage.setItem('financeExpensePeriod', next); } catch { /* bỏ qua */ }
+  }
+  const r = data && data.period === period ? data : null;
+  const groups = r?.groups || [];
+  const count = groups.reduce((s, g) => s + g.items.length, 0);
+  // Ít khoản thì mở sẵn hết; nhiều (tháng / năm) thì bấm từng nhóm.
+  const isOpen = key => (key in open ? open[key] : count <= 40);
+  const first = r ? r.from <= (startDate || r.start) : false;
+  const last = r ? r.to >= today : true;
+  return <section className="fin-section fin-exp">
+    <div className="fin-exp-periods" role="tablist" aria-label="Xem theo">
+      {EXPENSE_PERIODS.map(([k, t]) => <button key={k} type="button" role="tab" aria-selected={period === k} className={period === k ? 'active' : ''} onClick={() => pick(k)}>{t}</button>)}
+    </div>
+    <div className="fin-exp-nav">
+      <button className="fin-icon" onClick={() => setDate(shiftPeriod(period, r?.from || date, -1))} disabled={busy || first} aria-label="Kỳ trước"><ChevronLeft size={20} /></button>
+      <b>{r ? periodTitle(r) : '…'}</b>
+      <button className="fin-icon" onClick={() => setDate(shiftPeriod(period, r?.from || date, 1))} disabled={busy || last} aria-label="Kỳ sau"><ChevronRight size={20} /></button>
+    </div>
+    {error && <p className="fin-error">{error}</p>}
+    {!r && !error && <p className="fin-empty">Đang tải…</p>}
+    {r?.empty && <p className="fin-empty">{r.empty}</p>}
+    {r && !r.empty && <>
+      <div className="fin-exp-total">
+        <span>Tổng chi {r.start !== r.from || r.end !== r.to ? <small>({ddmm(r.start)} – {ddmm(r.end)})</small> : null}</span>
+        <b>{money(r.total)}</b>
+        <small className={r.total === r.shownTotal ? 'ok' : 'bad'}>{r.total === r.shownTotal ? `✓ Khớp số chi trang Hôm nay / Thống kê · ${count} khoản` : `⚠ Trang Hôm nay / Thống kê đang ghi ${money(r.shownTotal)} — lệch ${money(r.total - r.shownTotal)}`}</small>
+      </div>
+      {r.wagesMissing && <p className="fin-warn">⚠ Chưa đọc được chấm công nên chưa có lương.</p>}
+      {groups.length > 0 && <ul className="fin-exp-summary">
+        {groups.map(g => <li key={g.key}><button type="button" onClick={() => { setOpen(o => ({ ...o, [g.key]: true })); setTimeout(() => document.getElementById(`fin-exp-${g.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }}>
+          <span>{g.label}</span><small>{r.total > 0 ? `${Math.round(g.total / r.total * 100)}%` : ''}</small><b>{money(g.total)}</b></button></li>)}
+      </ul>}
+      {groups.length === 0 && <p className="fin-empty">Kỳ này chưa có khoản chi nào.</p>}
+      {groups.map(g => {
+        const shown = isOpen(g.key);
+        return <div key={g.key} id={`fin-exp-${g.key}`} className="fin-panel fin-exp-group">
+          <button type="button" className="fin-exp-head" onClick={() => setOpen(o => ({ ...o, [g.key]: !shown }))} aria-expanded={shown}>
+            <span><b>{g.label}</b><small>{g.items.length} khoản</small></span><b>{money(g.total)}</b>
+            <ChevronDown size={16} style={{ transform: shown ? 'rotate(180deg)' : 'none' }} />
+          </button>
+          {shown && <>
+            <p className="fin-hint">{g.hint}</p>
+            {g.items.some(i => i.unmatched) && <p className="fin-warn">⚠ Nhóm này có phần chưa tách được từng khoản — báo lại để kiểm tra.</p>}
+            <ul className="fin-exp-items">{g.items.map((item, i) => <ExpenseItem key={i} item={item} showDate={period !== 'day'} />)}</ul>
+          </>}
+        </div>;
+      })}
+    </>}
+  </section>;
+}
+
+const VIEWS = [['today', 'Hôm nay'], ['expenses', 'Khoản chi'], ['costs', 'Chi phí'], ['items', 'Món'], ['search', 'Tra cứu']];
 
 export default function FinancePage() {
   const [month, setMonth] = useState(vnToday().slice(0, 7));
@@ -1321,8 +1439,10 @@ export default function FinancePage() {
     {view === 'costs' && <section className="fin-section">
       <MonthlyCosts data={data} month={month} onSaved={load} />
       <p className="fin-hint fin-costs-more">Lãi / lỗ và từng khoản chi của cả tháng: <a href={`/thongke?date=${month === today.slice(0, 7) ? today : `${month}-01`}&p=month`}>xem ở Thống kê nhanh → Tháng</a>.
-        Chi trong ngày (nước ngọt, đá, gas…) nhập ở tab Hôm nay.</p>
+        Chi trong ngày (nước ngọt, đá, gas…) nhập ở tab Hôm nay. Từng khoản chi của ngày / tuần / tháng / năm: tab <button type="button" className="fin-inline-link" onClick={() => chooseView('expenses')}>Khoản chi</button>.</p>
     </section>}
+
+    {view === 'expenses' && <ExpensesView today={today} startDate={data?.startDate} />}
 
     {view === 'items' && <ItemsView month={month} today={today} />}
 

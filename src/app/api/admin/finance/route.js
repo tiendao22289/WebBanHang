@@ -6,6 +6,7 @@
  * GET ?date=YYYY-MM-DD → chi tiết 1 ngày: từng bill + từng phiếu Sổ tay.
  * GET ?items=1&from&to → bán ra theo món, nhập vào theo hàng Sổ tay, gom theo nhóm.
  * GET ?report=YYYY-MM-DD → báo cáo ngày như tin Zalo, cho trang /thongke.
+ * GET ?expenses=day|week|month|year&date= → từng khoản chi của kỳ, chia nhóm (tab Khoản chi).
  * POST {action:'save_item_group'|'delete_item_group'} → nhóm so bán / nhập.
  * POST {action:'add'|'delete'} → thêm/xoá khoản tự nhập (nước ngọt, lương, cố định).
  * POST {action:'close'}       → chốt sổ ngày (tiền mặt đếm được, tiền thật từng tài khoản).
@@ -39,6 +40,7 @@ import { claimText, payrollCost } from '@/lib/payroll.mjs';
 import { addCosts, addItemCosts, namedCostList } from '@/lib/noteCategories.mjs';
 import { allOpenDebts } from '@/lib/notesDebts.mjs';
 import { spiceCostByDay, spiceDayData } from '@/lib/spiceOrders.mjs';
+import { EXPENSE_PERIODS, expenseBreakdown, expensePeriod, monthsBetween, periodCostTotal } from '@/lib/expenseBreakdown.mjs';
 import { FINANCE_START_DATE, FIXED_CATEGORIES, dayCostTotal, billHasStaff, billStaff, checkoutKey, closeDifferences, dailyReportText, dailyWarnings, groupPaidBills, isMonthKey, itemKey, shoppingParts, summarizeItems, monthBounds, noteCost, noteLineWarnings, noteMismatch, plainName, suspiciousNoteItems, summarizeMonth, vnDate, vnDayStartIso } from '@/lib/ownerFinance.mjs';
 
 export const runtime = 'nodejs';
@@ -276,7 +278,7 @@ async function loadMonth(db, month, today) {
     wages = payrollCost({ year, month: monthNo, ...await loadPayrollMonth(db, year, monthNo) });
   } catch (error) { console.error('[admin/finance] wages', error); }
   return {
-    entries, categories, noteCategories,
+    entries, categories, noteCategories, notes, wages, spiceOrders,
     summary: summarizeMonth({ month, revenue, paperBills, notes, entries, closes: closesResult.data || [], checks: await readChecks(db, start, next), categories, wages, today, spices: spiceCostByDay(spiceOrders) }),
     accounts: (accountsResult.data || []).map(a => ({ id: a.id, name: [a.bank_name, a.account_name].filter(Boolean).join(' · ') || 'Tài khoản', last4: String(a.account_number || '').slice(-4) })),
     staff: (staffResult.data || []).map(s => s.full_name).filter(Boolean),
@@ -832,6 +834,32 @@ export async function GET(request) {
       const staffNames = await db.from('staff').select('full_name')
         .then(r => [...new Set((r.data || []).map(x => String(x.full_name || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi')), () => []);
       return NextResponse.json({ from, to, results, tables, alerts, staffNames, truncated: bills.length >= LIMIT || paper.length >= LIMIT }, { headers });
+    }
+
+    // Tab "Khoản chi": từng khoản chi của ngày / tuần / tháng / năm, chia nhóm; tổng khớp số chi của trang Hôm nay / Thống kê.
+    const expenses = params.get('expenses');
+    if (expenses) {
+      const date = params.get('date') || today;
+      if (!EXPENSE_PERIODS.includes(expenses) || !DATE.test(date) || date > today) return NextResponse.json({ error: 'Kỳ xem không hợp lệ.' }, { status: 400, headers });
+      const p = expensePeriod(expenses, date, today);
+      if (p.end < p.start) return NextResponse.json({ ...p, today, startDate: FINANCE_START_DATE, total: 0, expected: 0, diff: 0, groups: [], empty: 'Kỳ này trước khi sổ bắt đầu.' }, { headers });
+      const loaded = [];
+      for (const month of monthsBetween(p.start, p.end)) loaded.push({ month, ...await loadMonth(db, month, today) });
+      const suppliers = await db.from('spice_suppliers').select('id, name').then(r => (r.error ? [] : r.data || []), () => []);
+      const months = loaded.map(l => ({ month: l.month, summary: l.summary, notes: l.notes, entries: l.entries, categories: l.categories, wages: l.wages, spiceOrders: l.spiceOrders }));
+      const result = expenseBreakdown({ period: expenses, start: p.start, end: p.end, months, noteCategories: loaded[0]?.noteCategories || [],
+        supplierNames: Object.fromEntries(suppliers.map(x => [x.id, x.name])) });
+      // Ảnh bill từng dòng Sổ tay: link xem 1 giờ (ảnh quá 90 ngày đã xoá thì không có link).
+      const paths = [...new Set(result.groups.flatMap(g => g.items.flatMap(i => (i.lines || []).map(l => l.bill))).filter(Boolean))];
+      const urls = {};
+      for (let i = 0; i < paths.length; i += 200) Object.assign(urls, await signReceiptImages(db, paths.slice(i, i + 200)));
+      for (const g of result.groups) for (const item of g.items) {
+        if (item.lines) item.lines = item.lines.map(({ bill, ...l }) => (bill ? { ...l, billUrl: urls[bill] || null } : l));
+      }
+      return NextResponse.json({ ...p, today, startDate: FINANCE_START_DATE, ...result,
+        // Số chi trang Hôm nay / Thống kê đang hiện cho cùng kỳ (để chủ thấy hai bên khớp).
+        shownTotal: Math.round(periodCostTotal({ period: expenses, start: p.start, end: p.end, months })),
+        wagesMissing: loaded.some(l => !l.summary.wagesReady) }, { headers });
     }
 
     // Báo cáo ngày cho trang /thongke — đúng nội dung tin Zalo, đủ mọi mục.
