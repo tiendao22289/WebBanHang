@@ -1181,13 +1181,13 @@ function ExpenseItem({ item, showDate }) {
   const bills = lines.filter(l => l.billUrl).length;
   const when = [showDate && item.date && ddmm(item.date), item.at && clock(item.at)].filter(Boolean).join(' ');
   const head = <>
-    <span className="fin-exp-main">
-      <span className="fin-exp-name">{when && <small className="fin-exp-when">{when}</small>}{item.name}</span>
-      {(item.by || item.note || bills > 0) && <small className="fin-exp-sub">{[item.by && `ghi: ${item.by}`, item.note].filter(Boolean).join(' · ')}{bills > 0 && <span className="fin-exp-bill"> 🧾 {bills} bill</span>}</small>}
-    </span>
-    <b className={item.amount < 0 ? 'neg' : ''}>{money(item.amount)}</b>
+    <small className="fin-exp-when">{when}</small>
+    <span className="fin-exp-name">{item.name}{bills > 0 && <span className="fin-exp-bill"> 🧾 {bills} bill</span>}</span>
+    <small className="fin-exp-by">{item.by ? <><span className="fin-exp-label">ghi: </span>{item.by}</> : ''}</small>
+    <small className="fin-exp-note">{item.note || ''}</small>
+    <b className={`fin-exp-amt${item.amount < 0 ? ' neg' : ''}`}>{money(item.amount)}</b>
   </>;
-  if (!lines.length) return <li className={`fin-exp-item${item.unmatched ? ' bad' : ''}`}><div className="fin-exp-row">{head}</div></li>;
+  if (!lines.length) return <li className={`fin-exp-item${item.unmatched ? ' bad' : ''}`}><div className="fin-exp-row">{head}<span className="fin-exp-chev" /></div></li>;
   return <li className={`fin-exp-item${open ? ' open' : ''}`}>
     <button type="button" className="fin-exp-row" onClick={() => setOpen(o => !o)} aria-expanded={open}>{head}<ChevronDown size={14} className="fin-exp-chev" /></button>
     {open && <ul className="fin-exp-lines">{lines.map((l, i) => <li key={i}>
@@ -1230,10 +1230,14 @@ function ExpensesView({ today, startDate }) {
   const groups = r?.groups || [];
   const count = groups.reduce((s, g) => s + g.items.length, 0);
   // Ít khoản thì mở sẵn hết; nhiều (tháng / năm) thì bấm từng nhóm.
-  const isOpen = key => (key in open ? open[key] : count <= 40);
+  // Máy tính (màn rộng) mở sẵn nhiều hơn.
+  const wide = typeof window !== 'undefined' && window.matchMedia?.('(min-width: 1000px)').matches;
+  const isOpen = key => (key in open ? open[key] : count <= (wide ? 200 : 40));
+  const setAll = value => setOpen(Object.fromEntries(groups.map(g => [g.key, value])));
   const first = r ? r.from <= (startDate || r.start) : false;
   const last = r ? r.to >= today : true;
   return <section className="fin-section fin-exp">
+    <div className="fin-exp-bar">
     <div className="fin-exp-periods" role="tablist" aria-label="Xem theo">
       {EXPENSE_PERIODS.map(([k, t]) => <button key={k} type="button" role="tab" aria-selected={period === k} className={period === k ? 'active' : ''} onClick={() => pick(k)}>{t}</button>)}
     </div>
@@ -1242,10 +1246,12 @@ function ExpensesView({ today, startDate }) {
       <b>{r ? periodTitle(r) : '…'}</b>
       <button className="fin-icon" onClick={() => setDate(shiftPeriod(period, r?.from || date, 1))} disabled={busy || last} aria-label="Kỳ sau"><ChevronRight size={20} /></button>
     </div>
+    </div>
     {error && <p className="fin-error">{error}</p>}
     {!r && !error && <p className="fin-empty">Đang tải…</p>}
     {r?.empty && <p className="fin-empty">{r.empty}</p>}
-    {r && !r.empty && <>
+    {r && !r.empty && <div className="fin-exp-layout">
+      <aside className="fin-exp-side">
       <div className="fin-exp-total">
         <span>Tổng chi {r.start !== r.from || r.end !== r.to ? <small>({ddmm(r.start)} – {ddmm(r.end)})</small> : null}</span>
         <b>{money(r.total)}</b>
@@ -1256,6 +1262,11 @@ function ExpensesView({ today, startDate }) {
         {groups.map(g => <li key={g.key}><button type="button" onClick={() => { setOpen(o => ({ ...o, [g.key]: true })); setTimeout(() => document.getElementById(`fin-exp-${g.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50); }}>
           <span>{g.label}</span><small>{r.total > 0 ? `${Math.round(g.total / r.total * 100)}%` : ''}</small><b>{money(g.total)}</b></button></li>)}
       </ul>}
+      {groups.length > 0 && <div className="fin-exp-all">
+        <button type="button" onClick={() => setAll(true)}>Mở hết</button><button type="button" onClick={() => setAll(false)}>Gập hết</button>
+      </div>}
+      </aside>
+      <div className="fin-exp-groups">
       {groups.length === 0 && <p className="fin-empty">Kỳ này chưa có khoản chi nào.</p>}
       {groups.map(g => {
         const shown = isOpen(g.key);
@@ -1267,11 +1278,13 @@ function ExpensesView({ today, startDate }) {
           {shown && <>
             <p className="fin-hint">{g.hint}</p>
             {g.items.some(i => i.unmatched) && <p className="fin-warn">⚠ Nhóm này có phần chưa tách được từng khoản — báo lại để kiểm tra.</p>}
+            <div className="fin-exp-cols" aria-hidden="true"><span>{period === 'day' ? 'Giờ' : 'Ngày'}</span><span>Khoản</span><span>Người ghi</span><span>Ghi chú</span><span>Số tiền</span><span /></div>
             <ul className="fin-exp-items">{g.items.map((item, i) => <ExpenseItem key={i} item={item} showDate={period !== 'day'} />)}</ul>
           </>}
         </div>;
       })}
-    </>}
+      </div>
+    </div>}
   </section>;
 }
 
@@ -1361,7 +1374,7 @@ export default function FinancePage() {
     d.suspiciousNotes > 0 && <span key="sus" className="fin-tag bad">⚠ {d.suspiciousNotes} phiếu Sổ tay giá đáng ngờ</span>,
   ].filter(Boolean);
 
-  return <div className="finance">
+  return <div className={`finance${view === 'expenses' ? ' wide' : ''}`}>
     <header className="fin-header">
       <div className="fin-title"><h1><PiggyBank size={22} />Sổ thu chi</h1>
         <p>Số thật từ {data?.startDate ? `${data.startDate.slice(8)}/${data.startDate.slice(5, 7)}/${data.startDate.slice(0, 4)}` : '23/10/2026'}</p></div>
