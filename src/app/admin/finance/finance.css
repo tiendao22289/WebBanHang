@@ -508,3 +508,48 @@
 .fin-bill-view-info li small { color: #cbd5e1; }
 .fin-bill-view-info li.sum { margin-top: 2px; padding-top: 5px; border-top: 1px solid rgba(255, 255, 255, .25); }
 .fin-bill-view-img { flex: 1; min-height: 0; width: 100%; display: flex; align-items: center; justify-content: center; }
+
+/* Tab Khoản chi: từng khoản chi của ngày / tuần / tháng / năm, chia nhóm (ưu tiên điện thoại). */
+.fin-inline-link { display: inline; border: 0; padding: 0; background: none; color: #1d4ed8; font: inherit; text-decoration: underline; cursor: pointer; }
+.fin-exp-periods { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 4px; background: #e2e8f0; border-radius: 12px; }
+.fin-exp-periods button { min-height: 40px; border: 0; border-radius: 9px; background: transparent; color: #475569; font-size: 14px; font-weight: 600; }
+.fin-exp-periods button.active { background: white; color: #1d4ed8; box-shadow: 0 1px 3px rgba(15, 23, 42, .15); }
+.fin-exp-nav { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0; }
+.fin-exp-nav b { font-size: 16px; text-align: center; }
+.fin-exp-total { display: grid; gap: 2px; padding: 12px 14px; border-radius: 12px; background: #1e293b; color: white; }
+.fin-exp-total > span { font-size: 13px; color: #cbd5e1; }
+.fin-exp-total > span small { font-size: 12px; }
+.fin-exp-total > b { font-size: 26px; }
+.fin-exp-total > small { font-size: 12px; }
+.fin-exp-total > small.ok { color: #86efac; }
+.fin-exp-total > small.bad { color: #fca5a5; }
+.fin-exp-summary { list-style: none; margin: 10px 0 0; padding: 4px 12px; border: 1px solid #e5e7eb; border-radius: 12px; background: white; }
+.fin-exp-summary button { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; width: 100%; min-height: 40px; border: 0; border-bottom: 1px solid #f1f5f9; background: none; padding: 0; text-align: left; color: #111827; font-size: 14px; }
+.fin-exp-summary li:last-child button { border-bottom: 0; }
+.fin-exp-summary small { color: #6b7280; font-size: 12px; }
+.fin-exp-group { scroll-margin-top: 70px; }
+.fin-exp-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; width: 100%; min-height: 40px; border: 0; background: none; padding: 0; text-align: left; color: #111827; }
+.fin-exp-head span { display: grid; }
+.fin-exp-head span b { font-size: 15px; }
+.fin-exp-head small { font-size: 12px; color: #6b7280; font-weight: 500; }
+.fin-exp-head > b { font-size: 16px; }
+.fin-exp-items { list-style: none; margin: 0; padding: 0; }
+.fin-exp-item { border-top: 1px solid #f1f5f9; }
+.fin-exp-item.bad { background: #fef2f2; }
+.fin-exp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; align-items: center; width: 100%; min-height: 44px; border: 0; background: none; padding: 6px 0; text-align: left; color: #111827; font: inherit; font-size: 14px; }
+div.fin-exp-row { grid-template-columns: minmax(0, 1fr) auto; }
+.fin-exp-row > b { white-space: nowrap; }
+.fin-exp-row > b.neg { color: #047857; }
+.fin-exp-main { display: grid; gap: 1px; min-width: 0; }
+.fin-exp-name { overflow-wrap: anywhere; }
+.fin-exp-when { display: inline-block; margin-right: 6px; color: #6b7280; font-size: 12px; font-variant-numeric: tabular-nums; }
+.fin-exp-sub { color: #6b7280; font-size: 12px; overflow-wrap: anywhere; }
+.fin-exp-bill { color: #047857; font-weight: 700; }
+.fin-exp-chev { color: #9ca3af; transition: transform .15s; }
+.fin-exp-item.open .fin-exp-chev { transform: rotate(180deg); }
+.fin-exp-lines { list-style: none; margin: 0 0 8px; padding: 6px 10px; border-radius: 8px; background: #f8fafc; }
+.fin-exp-lines li { display: flex; justify-content: space-between; gap: 8px; padding: 4px 0; font-size: 13px; }
+.fin-exp-lines li span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.fin-exp-lines small { color: #6b7280; }
+.fin-exp-lines .fin-note-bill { margin-top: 0; text-decoration: none; }
+.fin-exp-lines .fin-note-nobill { color: #c2410c; }
