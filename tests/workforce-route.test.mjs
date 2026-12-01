@@ -365,6 +365,36 @@ test('staff see only their own salary for this month, or the closed numbers once
   assert.deepEqual([closed.locked, closed.net, closed.name], [true, 123456, undefined]);
 });
 
+test('staff look back at an earlier month: their own pay, fines and shifts, closed numbers when closed', async () => {
+  const now = new Date(Date.now() + 7 * 3600000);
+  const prev = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)), year = prev.getUTCFullYear(), month = prev.getUTCMonth() + 1;
+  const date = `${year}-${String(month).padStart(2, '0')}-05`;
+  const state = shop({
+    payroll_config: [{ staff_id: STAFF.id, base_salary: 5200000, overtime_rate: 30000 }],
+    attendance_sessions: [{ id: 's1', staff_id: STAFF.id, date, clock_in: `${date}T07:00:00Z`, clock_out: `${date}T16:00:00Z` },
+      { id: 's2', staff_id: LAN.id, date, clock_in: `${date}T07:00:00Z`, clock_out: `${date}T16:00:00Z` }],
+    payroll_requests: [],
+    payroll_violations: [{ id: 'v1', staff_id: STAFF.id, amount: 30000, reason: 'quên đồ', month, year }, { id: 'v2', staff_id: LAN.id, amount: 70000, reason: 'x', month, year },
+      { id: 'v3', staff_id: STAFF.id, amount: 10000, reason: 'tháng này', month: now.getUTCMonth() + 1, year: now.getUTCFullYear() }],
+    payroll_closes: [],
+  });
+  const url = (y, m) => `http://x/api/admin/workforce?my_month=1&year=${y}&month=${m}`;
+  const past = plain(await load(state, STAFF).GET({ url: url(year, month) }));
+  assert.equal(past.status, 200);
+  assert.deepEqual([past.body.year, past.body.month, past.body.salary.month, past.body.salary.vioAmt, past.body.salary.locked], [year, month, month, 30000, false]);
+  assert.deepEqual(past.body.violations.map(v => v.reason), ['quên đồ'], 'only their own fines of that month');
+  assert.deepEqual(past.body.sessions.map(x => x.id), ['s1'], 'only their own shifts');
+
+  state.payroll_closes.push({ year, month, staff_id: STAFF.id, snapshot: { name: 'Phát', net: 4321000, rule: 'days' }, closed_at: '2026-11-30T12:00:00Z' });
+  const closed = plain(await load(state, STAFF).GET({ url: url(year, month) })).body.salary;
+  assert.deepEqual([closed.locked, closed.net, closed.name], [true, 4321000, undefined]);
+
+  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  assert.equal(plain(await load(state, STAFF).GET({ url: url(next.getUTCFullYear(), next.getUTCMonth() + 1) })).status, 400, 'no future months');
+  assert.equal(plain(await load(state, STAFF).GET({ url: url(2024, 12) })).status, 400);
+  assert.equal(plain(await load(state, STAFF).GET({ url: url(year, 13) })).status, 400);
+});
+
 test('a fix request keeps only the times the staff actually changed', async () => {
   const id = '00000000-0000-4000-8000-000000000005';
   const state = shop({ attendance_sessions: [{ id, staff_id: STAFF.id, date: '2026-10-23', clock_in: '2026-10-23T07:05:00.000Z', clock_out: '2026-10-23T16:00:00.000Z' }], attendance_fix_requests: [] });

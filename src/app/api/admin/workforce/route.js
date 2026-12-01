@@ -140,6 +140,23 @@ function withDevice(response, request, device) {
   return response;
 }
 
+// Nhân viên xem lại một tháng cũ của chính mình: phiếu lương (đã chốt thì đúng số đã chốt), lỗi bị phạt, giờ công.
+// Chỉ tháng đã qua hoặc tháng này, từ 01/2025.
+const pastMonthOk = (year, month, today) => Number.isInteger(year) && Number.isInteger(month) && month >= 1 && month <= 12
+  && year >= 2025 && `${year}-${String(month).padStart(2, '0')}` <= today.slice(0, 7);
+async function myMonth(db, staffId, year, month) {
+  const settings = await readCheckinSettings(db);
+  const { start, end } = monthRange(year, month);
+  const [reviews, autoClosed, sessions] = await Promise.all([
+    db.from('attendance_extra_reviews').select('*').eq('staff_id', staffId).order('decided_at', { ascending: false }).limit(1000),
+    autoClosedIds(db, { staffId }),
+    db.from('attendance_sessions').select('*').eq('staff_id', staffId).gte('date', start).lte('date', end).order('clock_in'),
+  ]);
+  for (const r of [reviews, sessions]) if (r.error) throw r.error;
+  const { salary, violations } = await mySalary(db, staffId, settings, reviews.data || [], autoClosed, { year, month });
+  return { year, month, salary, violations, sessions: sessions.data || [] };
+}
+
 async function myStatus(db, staffId) {
   const settings = await readCheckinSettings(db);
   await closeForgottenSessions(db, settings, staffId, nowMs());
@@ -433,9 +450,10 @@ async function myPayments(db, staffId) {
 
 // Lương tạm tính tháng này của chính người đó (cùng công thức với bảng lương của chủ);
 // tháng đã chốt thì đưa số đã chốt. Lỗi ở phần này không làm hỏng phần chấm công.
-async function mySalary(db, staffId, settings, reviews, autoClosed = []) {
+// ym: { year, month } — tháng nhân viên chọn xem lại; bỏ trống = tháng này.
+async function mySalary(db, staffId, settings, reviews, autoClosed = [], ym = null) {
   try {
-    const now = vnNow(), year = now.getUTCFullYear(), month = now.getUTCMonth() + 1;
+    const now = vnNow(), year = ym?.year || now.getUTCFullYear(), month = ym?.month || now.getUTCMonth() + 1;
     const { start, end } = monthRange(year, month);
     const [sessions, config, requests, violations, closed, bonuses, meta, payroll, hourlyRates, lateRules, holidays, me, left] = await Promise.all([
       db.from('attendance_sessions').select('*').eq('staff_id', staffId).gte('date', start).lte('date', end), // cả ngày 1 tháng sau: lượt dọn quán sau nửa đêm của ca cuối tháng
@@ -816,6 +834,11 @@ export async function GET(request) {
     if (s.error) return s.error;
     const params = new URL(request.url).searchParams;
     if (params.get('me')) return NextResponse.json(await myStatus(s.db, s.user.id), { headers });
+    if (params.get('my_month')) {
+      const year = Number(params.get('year')), month = Number(params.get('month'));
+      if (!pastMonthOk(year, month, vnToday())) return fail('Tháng không hợp lệ.');
+      return NextResponse.json(await myMonth(s.db, s.user.id, year, month), { headers });
+    }
     if (params.get('face_check')) return NextResponse.json(await faceCheckStatus(s.db, s.user.id, params.get('face_check')), { headers });
     if (params.get('notices')) return NextResponse.json(await myNotices(s.db, s.user.id, !!params.get('count')), { headers });
     if (!params.get('checkin') && !params.get('payroll') && !params.get('stats') && !params.get('faces') && !params.get('cycles') && !params.get('claims') && !params.get('peer')
