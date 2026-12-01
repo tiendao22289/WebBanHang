@@ -1,5 +1,6 @@
 'use client';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { workforce, workforceWithPhoto } from '@/lib/staffApi';
@@ -73,6 +74,136 @@ const shiftSpan = (start, end) => {
   const night = end < start ? (end === '00:00' ? ', hết ca lúc nửa đêm' : `, qua nửa đêm, hết ca ${end} hôm sau`) : '';
   return { minutes, long: minutes > 14 * 60, text: `${h} tiếng${m ? ` ${m} phút` : ''}${night}` };
 };
+// 📋 Tổng kết lương: một khung gọn cho chủ và nhân viên xem chung — phần lương, phần cộng thêm, rồi từng loại lỗi / khoản trừ
+// ghi rõ "Không" hoặc số lần + số tiền (bấm dòng có ›  để xem từng ngày), cuối cùng là thực lĩnh.
+// c: kết quả computeSalary (hoặc phiếu đã chốt). fines: [{ date, reason, amount, waived, note }]. lateCount: số lần vào trễ
+// (kể cả lần không bị trừ tiền). forgot: [{ day, clock_out }] ca máy tự đóng vì quên ra ca. advances: [{ day, amount }] (không bắt buộc).
+function PaySummary({ c, name, fines = [], lateCount = null, forgot = [], advances = null, running = false, onClose }) {
+  const [open, setOpen] = useState(null);
+  useEffect(() => {
+    const onKey = e => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  if (!c) return null;
+  const lateN = lateCount ?? (c.lateList || []).length;
+  const earlyList = c.earlyList || [], drinks = c.drinkList || [], claims = c.claimList || [];
+  const fineSum = Number(c.vioAmt) || 0, unpriced = fines.filter(f => !(Number(f.amount) > 0) && !f.waived).length;
+  const status = c.paid_at ? '✅ Đã nhận lương' : c.locked ? '🔒 Đã chốt' : running ? '⏳ Tạm tính đến hôm nay' : '⏳ Chưa chốt';
+  const C = { ok: '#15803d', bad: '#dc2626', warn: '#b45309', muted: '#64748b', line: '#f1f5f9' };
+  const dayLabel = d => (d ? `${['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][new Date(`${String(d).slice(0, 10)}T00:00:00Z`).getUTCDay()]} ${ddmm(String(d).slice(0, 10))}` : 'không rõ ngày');
+  // Một dòng: tên trái, kết quả phải. has=false → "✅ Không". details: danh sách dòng nhỏ mở khi bấm.
+  const item = (key, label, { has, value, tone, details }) => {
+    const canOpen = has && details && details.length > 0, isOpen = open === key;
+    return (
+      <div key={key} style={{ borderBottom: `1px solid ${C.line}` }}>
+        <button type="button" disabled={!canOpen} onClick={() => setOpen(isOpen ? null : key)} aria-expanded={canOpen ? isOpen : undefined}
+          style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '8px 0', background: 'none', border: 0, cursor: canOpen ? 'pointer' : 'default', textAlign: 'left', font: 'inherit', color: 'inherit' }}>
+          <span style={{ fontSize: '0.88rem', color: '#334155' }}>{label}</span>
+          <span style={{ fontSize: '0.88rem', fontWeight: 700, textAlign: 'right', color: has ? (tone || '#0f172a') : C.ok }}>
+            {has ? value : '✅ Không'}{canOpen && <span style={{ color: C.muted, marginLeft: 6 }}>{isOpen ? '▴' : '›'}</span>}
+          </span>
+        </button>
+        {canOpen && isOpen && (
+          <div style={{ fontSize: '0.78rem', color: '#475569', padding: '0 0 8px 8px', lineHeight: 1.6 }}>
+            {details.map((d, i) => <div key={i}>• {d}</div>)}
+          </div>
+        )}
+      </div>
+    );
+  };
+  const group = t => <div style={{ fontSize: '0.74rem', fontWeight: 800, color: C.muted, textTransform: 'uppercase', letterSpacing: 0.4, margin: '14px 0 2px' }}>{t}</div>;
+
+  // Phần lương chính: mỗi cách trả một dòng (tháng / theo ngày / theo giờ).
+  const baseRows = [];
+  if (c.rule === 'days') {
+    if (monthPart(c)) baseRows.push(['Ngày công', `${fmtNum(c.dayUnits ?? c.workUnits)} / ${c.standardDays} ngày`, c.dayAmt ?? c.basePay]);
+    if (c.monthAdjust) baseRows.push([`Chỉnh tháng ${c.standardDays} ngày`, '', c.monthAdjust]);
+    if (c.dayWage) baseRows.push(['Lương theo ngày', `${fmtNum(c.dayWage.days)} ngày × ${wageText(c)}`, c.dayWage.amount]);
+    if (c.hourly) baseRows.push(['Lương theo giờ', `${durationText(c.hourly.minutes)} × ${rateText(c)}`, c.hourly.amount]);
+  } else baseRows.push(['Lương cơ bản', `${c.workDays} ngày làm`, c.base]);
+  const plus = (Number(c.otAmt) || 0) + (Number(c.bonusAmt) || 0) + (Number(c.claimAmt) || 0);
+  const minus = (Number(c.lateAmt) || 0) + (Number(c.earlyAmt) || 0) + fineSum + (Number(c.drinkAmt) || 0) + (Number(c.advAmt) || 0) + (Number(c.claimCut) || 0) + (Number(c.absAmt) || 0);
+  const mistakes = (lateN > 0) + (earlyList.length > 0) + (forgot.length > 0) + (fines.length > 0);
+
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={`Tổng kết lương ${name || ''}`} onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(15,23,42,0.45)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: '24px 12px', overflowY: 'auto' }}>
+      <div style={{ background: 'white', borderRadius: 16, width: '100%', maxWidth: 460, padding: '16px 18px 18px', boxShadow: '0 20px 50px rgba(0,0,0,0.25)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: '1.05rem' }}>📋 Tổng kết lương tháng {c.month}/{c.year}</div>
+            <div style={{ fontSize: '0.84rem', color: C.muted, marginTop: 2 }}>{name ? `${name} · ` : ''}{status}</div>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Đóng" style={{ border: 0, background: '#f1f5f9', borderRadius: 8, width: 32, height: 32, fontSize: '1rem', cursor: 'pointer' }}>✕</button>
+        </div>
+
+        <div style={{ marginTop: 10, padding: '8px 12px', borderRadius: 10, background: mistakes ? '#fef2f2' : '#f0fdf4', color: mistakes ? C.bad : C.ok, fontSize: '0.84rem', fontWeight: 700 }}>
+          {mistakes
+            ? `Tháng này có lỗi: ${[lateN && `trễ ${lateN} lần`, earlyList.length && `về sớm ${earlyList.length} lần`, forgot.length && `quên ra ca ${forgot.length} lần`, fines.length && `${fines.length} lỗi vi phạm`].filter(Boolean).join(', ')}.`
+            : '👍 Tháng này không có lỗi nào.'}
+        </div>
+
+        {group('💵 Lương')}
+        {!c.base && !c.hourly && !c.dayWage
+          ? <div style={{ fontSize: '0.84rem', color: C.warn, padding: '6px 0' }}>Chưa nhập lương cơ bản.</div>
+          : baseRows.map(([label, sub, amt]) => (
+            <div key={label} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '8px 0', borderBottom: `1px solid ${C.line}`, fontSize: '0.88rem' }}>
+              <span style={{ color: '#334155' }}>{label}{sub && <div style={{ fontSize: '0.76rem', color: C.muted }}>{sub}</div>}</span>
+              <span style={{ fontWeight: 700 }}>{amt < 0 ? '−' : ''}{formatMoney(Math.abs(amt))}</span>
+            </div>
+          ))}
+        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${C.line}`, fontSize: '0.84rem', color: C.muted }}>
+          <span>Tổng giờ làm</span><span>{fmtNum(c.totalWorkH || 0)} giờ</span>
+        </div>
+        {c.pendingH > 0 && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: `1px solid ${C.line}`, fontSize: '0.84rem', color: C.warn }}>
+            <span>Giờ ngoài ca chờ chủ duyệt</span><span>{fmtNum(c.pendingH)} giờ (chưa tính)</span>
+          </div>
+        )}
+
+        {group('➕ Cộng thêm')}
+        {item('ot', 'Tăng ca', { has: c.otAmt > 0 || c.otHours > 0, value: `${fmtNum(c.otHours || 0)} giờ · +${formatMoney(c.otAmt)}`, tone: C.ok })}
+        {item('bonus', 'Thưởng chuyên cần', { has: c.bonusAmt > 0, value: `+${formatMoney(c.bonusAmt)}`, tone: C.ok })}
+        {item('claim', 'Hoàn tiền chi hộ', { has: c.claimAmt > 0, value: `+${formatMoney(c.claimAmt)}`, tone: C.ok,
+          details: claims.filter(x => x.pay > 0).map(x => `${dayLabel(x.day)} · ${x.item} — +${formatMoney(x.pay)}`) })}
+
+        {group('⚠️ Lỗi & khoản trừ')}
+        {item('late', 'Đi trễ', { has: lateN > 0, tone: C.bad,
+          value: `${lateN} lần${c.lateAmt > 0 ? ` · −${formatMoney(c.lateAmt)}` : ' · không trừ tiền'}`,
+          details: [...(c.lateList || []).map(x => `${dayLabel(x.day)} · trễ ${durationText(x.minutes)} — −${formatMoney(x.amount)}`),
+            ...(lateN > (c.lateList || []).length ? [`${lateN - (c.lateList || []).length} lần trễ còn lại không bị trừ tiền`] : [])] })}
+        {item('early', 'Về sớm', { has: earlyList.length > 0, tone: C.bad, value: `${earlyList.length} lần · −${formatMoney(c.earlyAmt)}`,
+          details: earlyList.map(x => `${dayLabel(x.day)} · về sớm ${durationText(x.minutes)} — −${formatMoney(x.amount)}`) })}
+        {item('forgot', 'Quên ra ca', { has: forgot.length > 0, tone: C.bad, value: `${forgot.length} lần`,
+          details: forgot.map(f => `${dayLabel(f.day)} · máy tự đóng ca${f.clock_out ? ` lúc ${hhmm(f.clock_out)}` : ''}`) })}
+        {item('fines', 'Vi phạm / phạt', { has: fines.length > 0, tone: C.bad,
+          value: `${fines.length} lỗi${fineSum > 0 ? ` · −${formatMoney(fineSum)}` : ''}${unpriced ? ` · ${unpriced} chờ định tiền` : ''}`,
+          details: fines.map(f => `${dayLabel(f.date)} · ${f.reason || 'lỗi'}${f.note ? ` (${f.note})` : ''} — ${Number(f.amount) > 0 ? `−${formatMoney(f.amount)}` : f.waived ? 'miễn phạt' : 'chờ chủ định tiền'}`) })}
+        {item('drink', 'Nước uống / bia', { has: drinks.length > 0 || c.drinkAmt > 0, tone: C.bad, value: `${drinks.length} lần · −${formatMoney(c.drinkAmt)}`,
+          details: drinks.map(d => `${dayLabel(d.day)} · ${d.name} × ${d.qty} — −${formatMoney(d.amount)}`) })}
+        {item('adv', 'Ứng lương', { has: c.advAmt > 0, tone: C.bad, value: `−${formatMoney(c.advAmt)}`,
+          details: (advances || []).map(a => `${dayLabel(a.day)} — ${formatMoney(a.amount)}`) })}
+        {item('abs', 'Nghỉ có đơn', { has: c.absDays > 0, tone: c.absAmt > 0 ? C.bad : C.muted,
+          value: c.absAmt > 0 ? `${fmtNum(c.absDays)} ngày · −${formatMoney(c.absAmt)}` : `${fmtNum(c.absDays)} ngày (không tính công)` })}
+        {item('cut', 'Tiền thừa chi hộ chưa trả', { has: c.claimCut > 0, tone: C.bad, value: `−${formatMoney(c.claimCut)}`,
+          details: claims.filter(x => x.pay < 0).map(x => `${dayLabel(x.day)} · ${x.item} — −${formatMoney(-x.pay)}`) })}
+
+        <div style={{ marginTop: 14, padding: '12px 14px', borderRadius: 12, background: '#f8fafc', fontSize: '0.86rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', color: C.ok }}><span>Tổng cộng thêm</span><span style={{ fontWeight: 700 }}>+{formatMoney(plus)}</span></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', color: C.bad, marginTop: 4 }}><span>Tổng bị trừ</span><span style={{ fontWeight: 700 }}>−{formatMoney(minus)}</span></div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: 8, paddingTop: 8, borderTop: '1px solid #e2e8f0' }}>
+            <span style={{ fontWeight: 800 }}>{c.locked ? 'Thực lĩnh' : 'Thực lĩnh tạm tính'}</span>
+            <span style={{ fontWeight: 800, fontSize: '1.25rem', color: c.net >= 0 ? C.ok : C.bad }}>{formatMoney(c.net)}</span>
+          </div>
+        </div>
+        <button type="button" onClick={onClose} style={{ marginTop: 14, width: '100%', padding: '10px', borderRadius: 10, border: '1.5px solid #cbd5e1', background: 'white', fontWeight: 700, cursor: 'pointer' }}>Đóng</button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function SpanNote({ start, end, label = 'Ca dài' }) {
   const span = shiftSpan(start, end);
   if (!span) return null;
@@ -602,6 +733,7 @@ export default function PayrollPage({ staffSection = null } = {}) {
   const [myOpen,     setMyOpen]     = useState(null); // ca đang mở (có thể từ hôm qua, làm qua 12h đêm)
   const [myFixes,    setMyFixes]    = useState([]);
   const [myAuto,     setMyAuto]     = useState([]); // ca máy tự đóng vì quên ra ca
+  const [mySummary,  setMySummary]  = useState(false); // 📋 Tổng kết lương của tôi đang mở
   const [fixForm,    setFixForm]    = useState(null); // { attendance_id, clock_in, clock_out, reason }
   const [myRules,    setMyRules]    = useState(null); // giờ làm + ca của mình
   const [myReviews,  setMyReviews]  = useState([]);   // chủ đã cho / không cho tính giờ ngoài ca
@@ -1000,6 +1132,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   const [viewDay, setViewDay] = useState('');
   // Phiếu lương trên điện thoại: gọn (tên · thực lĩnh · 1 dòng tóm tắt), bấm để xem chi tiết.
   const [openSalaryCard, setOpenSalaryCard] = useState(null);
+  const [summaryFor, setSummaryFor] = useState(null); // 📋 Tổng kết lương đang mở (staff id)
 
   const fetchAll = useCallback(async () => {
     fetchCheckin();
@@ -1632,6 +1765,20 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   };
   // Đơn ứng lương / báo nghỉ của một người trong tháng đang xem (bỏ đơn đã từ chối).
   const monthRequests = (staffId, type) => requests.filter(r => r.staff_id === staffId && r.month === selMonth && r.year === selYear && r.request_type === type && r.status !== 'rejected');
+  // 📋 Tổng kết lương của một người (chủ xem, cùng khung nhân viên xem ở Lương của tôi).
+  const summaryBtn = (s, style) => (
+    <button type="button" onClick={e => { e.stopPropagation(); setSummaryFor(s.id); }}
+      style={{ border: '1px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', borderRadius: 8, padding: '4px 10px', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer', ...style }}>📋 Tổng kết lương</button>
+  );
+  const ownerSummary = () => {
+    const s = summaryFor && staffList.find(x => x.id === summaryFor);
+    if (!s) return null;
+    const c = salaryOf(s.id);
+    return <PaySummary c={{ ...c, year: c.year || selYear, month: c.month || selMonth }} name={s.full_name} running={!c.locked && vnToday().slice(0, 7) === `${selYear}-${fmt(selMonth)}`} onClose={() => setSummaryFor(null)}
+      lateCount={lateTallyOf(s.id).count} forgot={talliesOf(s.id).forgotten || []}
+      fines={finesOf(s.id).map(({ v, m }) => ({ date: m?.fine_date || null, reason: v.reason, amount: v.amount, waived: waivedFine(v), note: m?.note || null }))}
+      advances={monthRequests(s.id, 'advance').filter(r => r.status === 'approved').map(r => ({ day: String(r.created_at || '').slice(0, 10) || null, amount: r.amount }))} />;
+  };
   // Một dòng của phiếu lương trên điện thoại: tên trái, số phải; có kind + has thì bấm được ("›") và mở chi tiết ngay dưới dòng.
   const slipRow = (s, { label, sub = null, value, tone = '', kind = null, has: hasItems = false }) => {
     const has = hasItems || (!!kind && currentUser?.role === 'admin');
@@ -3133,6 +3280,13 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
             );
             return (
               <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: 14, padding: 18 }}>
+                <button type="button" onClick={() => setMySummary(true)}
+                  style={{ width: '100%', marginBottom: 12, padding: '10px', borderRadius: 10, border: '1.5px solid #bfdbfe', background: '#eff6ff', color: '#1d4ed8', fontWeight: 800, fontSize: '0.92rem', cursor: 'pointer' }}>
+                  📋 Xem tổng kết lương tháng {c.month}/{c.year}
+                </button>
+                {mySummary && <PaySummary c={c} name={currentUser?.full_name || currentUser?.name || ''} running={!pastPay && !c.locked} onClose={() => setMySummary(false)}
+                  lateCount={c.marks?.lateCount ?? null} forgot={c.marks?.forgot || []}
+                  fines={viewFines.map(v => ({ date: v.date, reason: v.reason, amount: v.amount, waived: v.waived, note: v.note }))} />}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
                   <div style={{ fontWeight: 800 }}>💰 Lương tháng {c.month}/{c.year}</div>
                   <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: 6, background: c.locked ? '#dcfce7' : '#fef9c3', color: c.locked ? '#15803d' : '#92400e' }}>
@@ -3703,6 +3857,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                     people={activeStaff.filter(s => hasPay(s.id)).map(s => ({ s, c: calcSalary(s.id), check: bonusOf(s.id), approved: approvedBonusOf(s.id) }))} />
                 )}
 
+                {ownerSummary()}
                 {/* Mobile cards */}
                 <div className="mobile-cards">
                   {filtered.length > 0 && (
@@ -3742,6 +3897,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                           const tallyValue = (x, cut) => (x.count ? <>{durationText(x.minutes)}{cut ? <div className="slip-cut">−{formatMoney(cut)}</div> : null}</> : '—');
                           return (
                             <div className="slip">
+                              {summaryBtn(s, { width: '100%', padding: '8px 10px', fontSize: '0.86rem', marginBottom: 6 })}
                               <div className="slip-group">Lương</div>
                               {slipRow(s, { label: hourOnly(c) ? 'Lương 1 giờ' : monthPart(c) ? 'Lương cơ bản' : 'Lương 1 ngày', value: baseText(c), kind: 'base' })}
                               {slipRow(s, { label: hourOnly(c) ? 'Giờ tính lương' : 'Ngày công', sub: c.monthAdjust ? `gồm ${adjustText(c)}` : null,
@@ -3819,7 +3975,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                         return (
                           <React.Fragment key={s.id}>
                             <tr>
-                            <td><div style={{fontWeight:700}}>{c.locked ? '🔒 ' : ''}{s.full_name}</div><div style={{fontSize:'0.73rem',color:'#94a3b8'}}>{s.phone}</div></td>
+                            <td><div style={{fontWeight:700}}>{c.locked ? '🔒 ' : ''}{s.full_name}</div><div style={{fontSize:'0.73rem',color:'#94a3b8'}}>{s.phone}</div>{summaryBtn(s, { marginTop: 4, whiteSpace: 'nowrap' })}</td>
                             <td>{cellBtn(s.id, 'base', false, <>{baseText(c) || <span style={{color:'#94a3b8'}}>chưa đặt</span>}</>)}</td>
                             <td>{cellBtn(s.id, 'days', false, <>{daysText(c)}{c.rule === 'days' && <div style={{fontSize:'0.72rem',color:'#94a3b8'}}>= {formatMoney(c.basePay)}{c.monthAdjust ? ` (gồm ${adjustText(c)})` : ''}</div>}</>)}</td>
                             <td>{cellBtn(s.id, 'hours', false, <>{fmtNum(c.totalWorkH)} giờ{c.pendingH > 0 && <div style={{ fontSize: '0.72rem', color: '#b45309' }}>+{fmtNum(c.pendingH)} giờ ngoài ca chờ duyệt</div>}</>)}</td>
