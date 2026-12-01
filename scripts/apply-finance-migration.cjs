@@ -414,6 +414,13 @@ async function main() {
   console.log(JSON.stringify(waivers));
   if (!waivers.table_ok || !waivers.anon_blocked) throw new Error('Chưa cài được phần miễn phạt.');
 
+  // Giờ từng ngày chủ gõ (payroll_day_overrides.sql): giờ trong ca / phút tăng ca thay giờ quét khi tính lương.
+  await query(fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', 'payroll_day_overrides.sql'), 'utf8'));
+  const [dayOv] = await query(`SELECT to_regclass('public.payroll_day_overrides') IS NOT NULL AS table_ok,
+    NOT has_table_privilege('anon', 'public.payroll_day_overrides', 'SELECT') AS anon_blocked`);
+  console.log(JSON.stringify(dayOv));
+  if (!dayOv.table_ok || !dayOv.anon_blocked) throw new Error('Chưa cài được phần sửa giờ từng ngày.');
+
   // Băm mã PIN còn lưu chữ thường (web đang chạy ở 127.0.0.1:3000 làm việc này).
   const crypto = require('node:crypto');
   const serverKey = crypto.createHmac('sha256', key).update('staff-maintenance').digest('hex');

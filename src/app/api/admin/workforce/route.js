@@ -52,7 +52,7 @@ import { NextResponse } from 'next/server';
 import { getStaffSession, staffDatabase } from '@/lib/statusAuth';
 import { hashPin, isHashedPin, validPin } from '@/lib/staffPin.mjs';
 import { DEVICE_COOKIE, DEVICE_COOKIE_SECONDS, KIOSK_COOKIE, newDeviceId, readKioskCookie, readKioskQrToken, validDeviceId } from '@/lib/checkinToken.mjs';
-import { closedDaysToDate, loadPayrollMonth, monthRange, readClosedDays, readHolidays, readHourlyRates, readLateRules, readMonthClaims, readMonthDrinks, readPayrollSettings, reviewsFor } from '@/lib/payrollMonth.mjs';
+import { closedDaysToDate, loadPayrollMonth, readDayOverrides, monthRange, readClosedDays, readHolidays, readHourlyRates, readLateRules, readMonthClaims, readMonthDrinks, readPayrollSettings, reviewsFor } from '@/lib/payrollMonth.mjs';
 import { AUTO_CLOSE_BY, AUTO_EXTRA_FROM, MIN_TOGGLE_MS, autoClosedIds, clientIp, closeForgottenSessions, currentWorkDay, hhmm, hoursOn, onKioskNetwork, readCheckinSettings, sessionHours, validTime, workDayOf } from '@/lib/attendanceRules.mjs';
 import { DAY_PAY_FROM, DEFAULT_OT_RATE, MAX_CYCLE_DAYS, addDays, claimGiven, claimLeft, claimOwed, claimPay, claimText, computeSalary, cycleDue, cycleDueTo, cyclePayday, cyclePeriod, holidayArgs, nothingDue, lateRulesOf, monthKey, monthTallies, payoutDetail,
   payoutPartOfMonth, staffMonthStats, usesDayPay } from '@/lib/payroll.mjs';
@@ -474,12 +474,13 @@ async function mySalary(db, staffId, settings, reviews, autoClosed = [], ym = nu
       db.from('staff_departures').select('*').eq('staff_id', staffId),
     ]);
     const claims = await readMonthClaims(db, year, month, staffId), drinks = await readMonthDrinks(db, year, month, staffId);
+    const dayOverrides = await readDayOverrides(db, year, month, staffId);
     for (const r of [sessions, config, requests, violations, closed, bonuses, meta]) if (r.error) throw r.error;
     const mine = markFaceHolds(sessions.data || [], await faceHolds(db, (sessions.data || []).map(x => x.id)));
     const closedDays = closedDaysToDate(holidays, start, end, vnToday());
     const live = computeSalary({ year, month, staffId, sessions: mine, config: config.data, requests: requests.data || [],
       violations: violations.data || [], bonuses: bonuses.data || [], rules: settings, reviews, hourlyRates, lateRules: lateRulesOf(lateRules, staffId),
-      ...holidayArgs(me.data || { id: staffId }, { closedDays, holidayPay: holidays.holidayPay, departures: left.data || [], returns: holidays.returns, asOf: vnToday() }), claims, drinks });
+      ...holidayArgs(me.data || { id: staffId }, { closedDays, holidayPay: holidays.holidayPay, departures: left.data || [], returns: holidays.returns, asOf: vnToday() }), claims, drinks, dayOverrides });
     const salary = closed.data
       ? { bonusAmt: 0, ...closed.data.snapshot, year, month, locked: true, closed_at: closed.data.closed_at, paid_at: closed.data.paid_at || null }
       : { ...live, year, month, locked: false };
@@ -576,12 +577,14 @@ async function payrollMonth(db, year, month) {
   const ids = sessionIds.map(x => x.id);
   // faceHolds: ca chờ chủ duyệt mặt — trang Lương chưa tính lương các ca này. claims: chi hộ đã duyệt tính vào lương tháng này.
   const claims = await readMonthClaims(db, year, month), drinks = await readMonthDrinks(db, year, month);
+  // dayOverrides: giờ chủ gõ cho từng ngày (giờ trong ca / phút tăng ca) — trang Lương tính bằng đúng số máy chủ chốt.
+  const dayOverrides = await readDayOverrides(db, year, month);
   // peerFines / peerDismissed: báo lỗi đồng nghiệp trong tháng đã phạt / bỏ qua (ai báo, ảnh, nhân viên đã xem chưa) — chỉ trang Lương của chủ nhận.
   const { peerFines, peerDismissed } = await peerMonthOf(db, start, end);
   return { closes: closes.data || [], leaveDays: leaveDays.data || [], autoClosed: [...new Set(auto.map(r => r.attendance_id))], claims, drinks, peerFines, peerDismissed,
     reviews: await reviewsFor(db, ids), faceHolds: [...await faceHolds(db, ids)],
     bonuses: bonuses.data || [], bonusSettings, fineRules: fineRules.data || [], fineReviews: fineReviews.data || [], violationMeta: meta.data || [],
-    fineWaivers: [...await fineWaivers(db)],
+    fineWaivers: [...await fineWaivers(db)], dayOverrides,
     hourlyRates, lateRules, ...holidays, payouts: payouts.error ? [] : payouts.data || [], monthOver: monthOver(year, month) };
 }
 
@@ -640,7 +643,7 @@ function personMonth(m, k, id) {
   const [year, month] = k.split('-').map(Number), reqs = of(m.requests), vios = of(m.violations), gifts = of(m.bonuses), claims = of(m.claims || []);
   const closed = m.closes.find(x => x.staff_id === id)?.snapshot;
   const live = computeSalary({ year, month, staffId: id, sessions: of(m.sessions), config: of(m.configs)[0] || null, requests: reqs, violations: vios, bonuses: gifts,
-    rules: m.rules, reviews: m.reviews, hourlyRates: of(m.hourlyRates), lateRules: lateRulesOf(m.lateRules, id), ...holidayArgs(person, m) }).byDay;
+    rules: m.rules, reviews: m.reviews, hourlyRates: of(m.hourlyRates), lateRules: lateRulesOf(m.lateRules, id), ...holidayArgs(person, m), dayOverrides: m.dayOverrides || [] }).byDay;
   return { key: k, byDay: closed?.byDay ? { ...live, ...closed.byDay } : live,
     advances: reqs.filter(r => r.request_type === 'advance' && r.status === 'approved').map(r => ({ id: r.id, amount: Number(r.amount) || 0 })),
     fines: vios.map(v => ({ id: v.id, amount: Number(v.amount) || 0 })), bonus: gifts.reduce((a, b) => a + (Number(b.amount) || 0), 0),
@@ -1537,7 +1540,7 @@ export async function POST(request) {
         // Tiền từng ngày (byDay) lưu cùng số đã chốt: Sổ thu chi theo đúng phiếu đã trả dù sau đó có sửa giờ. Chi tiết từng
         // ngày (trang Lương tự tính lại) không lưu.
         const { daily, ...salary } = computeSalary({ year, month, staffId: p.id, sessions: mine, config, requests: reqs, violations: vios, bonuses: of(m.bonuses), rules: m.rules, reviews: m.reviews, hourlyRates: of(m.hourlyRates), lateRules: lateRulesOf(m.lateRules, p.id),
-          ...holidayArgs(p, m), claims, drinks });
+          ...holidayArgs(p, m), claims, drinks, dayOverrides: m.dayOverrides || [] });
         return { year, month, staff_id: p.id, snapshot: { name: p.full_name, ...salary }, closed_by: user.full_name || null, closed_at: closedAt };
       }).filter(Boolean);
       if (only) {
@@ -1848,6 +1851,31 @@ export async function POST(request) {
       if (missingTable(r.error)) return fail(DRINKS_NOT_READY, 503);
       if (r.error) throw r.error;
       return NextResponse.json({ ok: true, id: r.data.id }, { headers });
+    }
+
+    // Chủ quán gõ giờ tính lương cho một ngày làm của một người: giờ trong ca và / hoặc số phút tăng ca (0 = không tính tăng ca
+    // ngày đó). Để trống = theo giờ quét; cả hai trống thì bỏ phần đã gõ. Giờ quét thật vẫn giữ để đối chiếu.
+    if (body.action === 'set_day_override') {
+      if (!UUID.test(body.staff_id || '')) return fail('Thiếu nhân viên.');
+      const day = String(body.day || '');
+      if (!DATE.test(day) || new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) !== day) return fail('Thiếu ngày.');
+      if (day > today) return fail('Chưa tới ngày này.');
+      const minutesOf = v => (v === null || v === undefined || v === '' ? null : Number(v));
+      const inShift = minutesOf(body.in_shift_min), extra = minutesOf(body.extra_min);
+      for (const [v, what] of [[inShift, 'Giờ trong ca'], [extra, 'Tăng ca']]) {
+        if (v !== null && (!Number.isInteger(v) || v < 0 || v > 1440)) return fail(`${what} phải từ 0 đến 24 giờ.`);
+      }
+      const year = Number(day.slice(0, 4)), month = Number(day.slice(5, 7));
+      const { data: closed, error: ce } = await db.from('payroll_closes').select('staff_id').eq('year', year).eq('month', month).eq('staff_id', body.staff_id).maybeSingle();
+      if (ce) throw ce;
+      if (closed) return fail(`Lương tháng ${month}/${year} của người này đã chốt. Mở chốt người đó trước rồi mới sửa.`, 409);
+      const r = inShift === null && extra === null
+        ? await db.from('payroll_day_overrides').delete().eq('staff_id', body.staff_id).eq('day', day)
+        : await db.from('payroll_day_overrides').upsert({ staff_id: body.staff_id, day, in_shift_min: inShift, extra_min: extra, note: text(body.note, 200) || null,
+          set_by: user.full_name || null, set_at: isoNow() }, { onConflict: 'staff_id,day' });
+      if (missingTable(r.error)) return fail('Web đang cập nhật phần sửa giờ từng ngày, thử lại sau ít phút.', 503);
+      if (r.error) throw r.error;
+      return NextResponse.json({ ok: true }, { headers });
     }
 
     // Chủ quán ghi ngày nghỉ cho một người (có phép, đã duyệt): từ ngày – đến ngày trong cùng một tháng.
