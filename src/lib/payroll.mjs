@@ -180,9 +180,28 @@ const ratesIn = (rates, staffId, key, unit) => [...new Set([(unit === 'day' ? da
  * "cộng vào lương" của tháng này cộng vào thực lĩnh (claimAmt; chủ đã đưa trước thì chỉ phần chi lố), tiền thừa chủ chọn trừ lương thì trừ
  * ra (claimCut); khoản lấy tiền mặt không đụng tới lương.
  */
+/**
+ * Giờ chủ quán gõ cho từng ngày làm của một người → Map { ngày: { inShiftMin, extraMin, note } } (null = theo giờ quét).
+ * Dòng của người khác / ngày sai bỏ qua.
+ */
+export function dayOverrideMap(rows, staffId) {
+  const out = new Map();
+  const min = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.min(1440, Math.round(Number(v)))));
+  for (const r of rows || []) {
+    if (staffId && r.staff_id !== staffId) continue;
+    const day = String(r.day || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    const o = { inShiftMin: min(r.in_shift_min), extraMin: min(r.extra_min), note: r.note || null };
+    if (o.inShiftMin !== null || o.extraMin !== null) out.set(day, o);
+  }
+  return out;
+}
+
 export function computeSalary({ year, month, staffId, sessions = [], config = null, requests = [], violations = [], bonuses = [], rules = null, reviews = [], hourlyRates = [], lateRules = [],
-  closedDays = [], holidayPaid = null, employed = null, asOf = null, claims = [], drinks = [] }) {
+  closedDays = [], holidayPaid = null, employed = null, asOf = null, claims = [], drinks = [], dayOverrides = [] }) {
   sessions = sessions.filter(s => !s.face_hold);
+  // Giờ chủ quán gõ cho từng ngày (payroll_day_overrides): thay giờ trong ca và / hoặc số phút tăng ca máy tính từ giờ quét.
+  const overOf = dayOverrideMap(dayOverrides, staffId);
   const base = Number(config?.base_salary) || 0;
   const otRate = config?.overtime_rate === null || config?.overtime_rate === undefined ? DEFAULT_OT_RATE : Number(config.overtime_rate) || 0;
   const reviewOf = new Map(reviews.map(r => [r.attendance_id, r]));
@@ -223,7 +242,9 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
     for (const [day, list] of days) {
       const hs = list.map(s => sessionHours(s, rules, reviewOf.get(s.id)));
       // Giờ trong ca gộp cả ngày: lượt quét nhầm rồi vào lại / về rồi quay lại dọn quán không tính trùng.
-      const inShiftMs = dayInShiftMs(list, rules);
+      // Chủ gõ giờ trong ca cho ngày này: tính đúng số đó, không trừ trễ / về sớm của ngày đó nữa (chủ đã tự định giờ).
+      const ov = overOf.get(day) || null, ovIn = ov?.inShiftMin ?? null, ovExtra = ov?.extraMin ?? null;
+      const realInShiftMs = dayInShiftMs(list, rules), inShiftMs = ovIn !== null ? ovIn * 60000 : realInShiftMs;
       const shift = shiftOf(rules, staffId, day);
       const w = shiftWindow(day, shift.start, shift.end);
       const flags = dayFlags(list, rules);
@@ -241,11 +262,12 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
       const rawLate = Math.max(0, Math.floor((Date.parse(list[0].clock_in) - w.start.getTime()) / 60000)) || 0;
       const byShift = !!rules && String(list[0].date) >= rules.hours_from;
       // Luật tắt trừ tiền (được phép đi trễ): vẫn ghi trễ, không trừ, không gợi ý phạt trễ.
-      if (lateRule && !lateRule.on && byShift && !closedDay && rawLate > 0) lateFree.push(day);
-      const lateHit = !!(lateRule && lateRule.on && unit && byShift && !closedDay && rawLate > lateRule.allowed && (base > 0 || rate || wage));
+      // Chủ đã gõ giờ trong ca cho ngày này: cũng không trừ / không gợi ý phạt trễ nữa.
+      if (((lateRule && !lateRule.on) || ovIn !== null) && byShift && !closedDay && rawLate > 0) lateFree.push(day);
+      const lateHit = !!(ovIn === null && lateRule && lateRule.on && unit && byShift && !closedDay && rawLate > lateRule.allowed && (base > 0 || rate || wage));
       // Về sớm: luật riêng / của quán (tắt = được phép về sớm); chưa cài = như cũ (từ 30 phút trừ theo phút về sớm).
       const earlyRule = earlyRuleOf(lateRule);
-      const earlyHit = !!(earlyRule.on && unit && !closedDay && flags.leftEarly > earlyRule.allowed && (earlyRule.legacy || base > 0 || rate || wage));
+      const earlyHit = !!(ovIn === null && earlyRule.on && unit && !closedDay && flags.leftEarly > earlyRule.allowed && (earlyRule.legacy || base > 0 || rate || wage));
       // Tiền cố định mỗi lần trễ / về sớm: không trừ quá số tiền còn lại của ngày đó (ngày làm ít giờ không thành âm).
       const fixedOf = left => (lateHit ? Math.min(lateRule.fixed, Math.max(0, Math.floor(left))) : 0);
       const earlyFixedOf = left => (earlyHit ? Math.min(earlyRule.fixed, Math.max(0, Math.floor(left))) : 0);
@@ -253,7 +275,7 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
       if (rate) {
         // Theo giờ: số phút trong ca × lương 1 giờ (trễ / về sớm đã mất đúng số phút đó, chỉ trừ thêm tiền cố định mỗi lần
         // của luật đi trễ / về sớm). Làm tròn lên phút để khớp "trễ / về sớm X phút" (làm tròn xuống).
-        const minutes = Math.max(Math.ceil(inShiftMs / 60000), holidayFull ? Math.round((w.end - w.start) / 60000) : 0), earned = minutes / 60 * rate;
+        const minutes = ovIn !== null ? ovIn : Math.max(Math.ceil(inShiftMs / 60000), holidayFull ? Math.round((w.end - w.start) / 60000) : 0), earned = minutes / 60 * rate;
         lateFixed = fixedOf(earned);
         earlyCut = earlyFixedOf(earned - lateFixed);
         if (earlyCut > 0) earlyList.push({ day, minutes: flags.leftEarly, amount: earlyCut });
@@ -299,7 +321,9 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
       // Tiền trừ vì đi trễ của ngày: phần theo phút + tiền cố định mỗi lần trễ.
       if (lateCut + lateFixed > 0) lateList.push({ day, minutes: rawLate, amount: lateCut + lateFixed, perMinute: lateCut, fixed: lateFixed });
       lateCut += lateFixed;
-      const dayOtMs = hs.reduce((a, h) => a + h.approvedMs, 0);
+      // Tăng ca của ngày: chủ gõ số phút thì theo số đó (0 = không tính), không thì giờ ngoài ca được tính theo giờ quét.
+      const realOtMs = hs.reduce((a, h) => a + h.approvedMs, 0), dayOtMs = ovExtra !== null ? ovExtra * 60000 : realOtMs;
+      const dayPendingMs = ovExtra !== null ? 0 : hs.reduce((a, h) => a + h.pendingMs, 0);
       otMs += dayOtMs;
       if (unit || dayOtMs) byDay[day] = Math.round(pay + dayOtMs / HOUR * otRate);
       const last = list[list.length - 1];
@@ -310,8 +334,11 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
         unit, shiftMin: Math.round((w.end - w.start) / 60000),
         early: flags.early, late: lateHit ? rawLate : closedDay ? 0 : flags.late, stay: flags.stayed, leftEarly: closedDay ? 0 : flags.leftEarly,
         inShiftMin: Math.round(inShiftMs / 60000), extraMin: Math.round(dayOtMs / 60000), extraAmt: Math.round(dayOtMs / HOUR * otRate),
-        pendingMin: Math.round(hs.reduce((a, h) => a + h.pendingMs, 0) / 60000), lateCut, earlyCut, pay: byDay[day] || 0 });
-      pendingMs += hs.reduce((a, h) => a + h.pendingMs, 0);
+        // Để hiện phép tính từng ngày: giờ theo máy quét, lương 1 giờ / giá tăng ca, và phần chủ đã gõ (nếu có).
+        realInShiftMin: Math.round(realInShiftMs / 60000), realExtraMin: Math.round(realOtMs / 60000), hourRate: rate || 0, otRate,
+        ...(ov ? { override: ov } : {}),
+        pendingMin: Math.round(dayPendingMs / 60000), lateCut, earlyCut, pay: byDay[day] || 0 });
+      pendingMs += dayPendingMs;
       totalWorkH += (inShiftMs + dayOtMs) / HOUR;
     }
     // Ngày quán nghỉ người đó không đi làm: người được nhận lương ngày nghỉ được đủ 1 ngày công. Chỉ khi tháng đó người ấy
@@ -402,7 +429,7 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
  * Ứng lương là trả trước, không phải chi phí, nên không tính. asOf: hôm nay (tháng đang chạy).
  */
 export function payrollCost({ year, month, staff = [], configs = [], sessions = [], requests = [], violations = [], bonuses = [], rules = null, reviews = [], closes = [], hourlyRates = [], lateRules = [],
-  closedDays = [], holidayPay = [], departures = [], returns = [], asOf = null, drinks = [] }) {
+  closedDays = [], holidayPay = [], departures = [], returns = [], asOf = null, drinks = [], dayOverrides = [] }) {
   // byDayStaff: lương mỗi ngày tách theo người { [ngày]: { [tên]: { name, amount } } } — Sổ thu chi bấm "Lương" để xem ai bao nhiêu.
   // extraByStaff: phần thưởng − phạt − nước + chỉnh tháng của từng người { [id]: { name, amount } } (cộng lại = monthExtra).
   const byDay = {}, byDayStaff = {}, extraByStaff = {};
@@ -414,7 +441,7 @@ export function payrollCost({ year, month, staff = [], configs = [], sessions = 
     if (!config && !mine.length && !vios.length && !gifts.length && !drunk.length) continue;
     const closed = closes.find(c => c.staff_id === p.id)?.snapshot;
     const live = closed?.byDay ? null : computeSalary({ year, month, staffId: p.id, sessions: mine, config, requests: of(requests), violations: vios, bonuses: gifts, rules, reviews,
-      hourlyRates: of(hourlyRates), lateRules: lateRulesOf(lateRules, p.id), ...holidayArgs(p, { closedDays, holidayPay, departures, returns, asOf }), drinks: drunk });
+      hourlyRates: of(hourlyRates), lateRules: lateRulesOf(lateRules, p.id), ...holidayArgs(p, { closedDays, holidayPay, departures, returns, asOf }), drinks: drunk, dayOverrides });
     const name = String(p.full_name || '').trim() || 'Nhân viên';
     for (const [day, amount] of Object.entries(closed?.byDay || live.byDay)) {
       byDay[day] = (byDay[day] || 0) + amount;
@@ -531,7 +558,7 @@ export const activeFineKinds = rules => (rules?.length ? rules.filter(r => r.kin
  */
 export function staffMonthStats({ year, month, staff = [], configs = [], sessions = [], requests = [], violations = [], reviews = [], rules = null,
   closes = [], departures = [], autoClosed = [], scans = [], bonuses = [], bonusSettings = null, fineReviews = [], fineKinds = ['late', 'forgot'], hourlyRates = [], lateRules = [],
-  closedDays = [], holidayPay = [], returns = [], asOf = null, claims = [], drinks = [] }) {
+  closedDays = [], holidayPay = [], returns = [], asOf = null, claims = [], drinks = [], dayOverrides = [] }) {
   const key = monthKey(year, month);
   const of = (rows, id) => rows.filter(r => r.staff_id === id);
   const people = staff.map(p => {
@@ -541,7 +568,7 @@ export function staffMonthStats({ year, month, staff = [], configs = [], session
     const reqs = of(requests, p.id), vios = of(violations, p.id), gifts = of(bonuses, p.id), mineClaims = of(claims, p.id), mineDrinks = of(drinks, p.id);
     if (!config && !mine.length && !reqs.length && !vios.length && !mineClaims.length && !mineDrinks.length) return null;
     const live = computeSalary({ year, month, staffId: p.id, sessions: mine, config, requests: reqs, violations: vios, bonuses: gifts, rules, reviews, hourlyRates: of(hourlyRates, p.id),
-      lateRules: lateRulesOf(lateRules, p.id), ...holidayArgs(p, { closedDays, holidayPay, departures, returns, asOf }), claims: mineClaims, drinks: mineDrinks });
+      lateRules: lateRulesOf(lateRules, p.id), ...holidayArgs(p, { closedDays, holidayPay, departures, returns, asOf }), claims: mineClaims, drinks: mineDrinks, dayOverrides });
     const closed = closes.find(c => c.staff_id === p.id);
     // Số đã chốt trước khi có thưởng chuyên cần không có bonusAmt.
     const salary = closed ? { bonusAmt: 0, ...closed.snapshot, locked: true, paid_at: closed.paid_at || null } : { ...live, locked: false, paid_at: null };

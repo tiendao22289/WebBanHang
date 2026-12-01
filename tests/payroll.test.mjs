@@ -319,7 +319,7 @@ test('the shop default late rule: past 10 minutes 50.000đ each time plus the mi
 test('early arrival and staying late are paid as overtime by themselves; each day shows early / late / stay / left early', () => {
   const c = dayOf('2026-11-05', '13:15', '01:13');
   assert.deepEqual(c.daily, [{ day: '2026-11-05', in: vnAt('2026-11-05', '13:15'), out: new Date(Date.parse(vnAt('2026-11-05', '01:13')) + 86400000).toISOString(), hourly: false,
-    unit: 1, shiftMin: 600, early: 45, late: 0, stay: 73, leftEarly: 0, inShiftMin: 600, extraMin: 118, extraAmt: 49167, pendingMin: 0, lateCut: 0, earlyCut: 0, pay: 337629 }]);
+    unit: 1, shiftMin: 600, early: 45, late: 0, stay: 73, leftEarly: 0, inShiftMin: 600, extraMin: 118, extraAmt: 49167, realInShiftMin: 600, realExtraMin: 118, hourRate: 0, otRate: 25000, pendingMin: 0, lateCut: 0, earlyCut: 0, pay: 337629 }]);
   // Ngày tính ra 337.628,2đ nhưng phiếu làm tròn từng phần (288.462 + 49.167): ngày cuối nhận phần lệch để khớp phiếu.
   assert.deepEqual([c.otAmt, c.pendingH, c.net, c.byDay['2026-11-05']], [49167, 0, 337629, 337629], 'the day takes the rounding of the slip');
   const no = dayOf('2026-11-05', '13:15', '23:59', PER_MINUTE, [{ attendance_id: 'x', status: 'rejected', minutes: 0 }]);
@@ -545,4 +545,31 @@ test('a closed month: the finance book days follow the closed slip, even when at
   assert.deepEqual(cost.byDay, { '2026-11-02': 200000 + 100000, '2026-11-03': 88889 }, 'a by the closed slip, b recomputed');
   assert.deepEqual(payrollCost({ year: 2026, month: 11, staff, rules: RULES, reviews: NOV_REVIEWS, sessions, configs }).byDay,
     { '2026-11-02': 200000 + 100000, '2026-11-03': 88889, '2026-11-04': 245000 }, 'not closed: live attendance');
+});
+
+test('owner typed hours for a day: in-shift hours and overtime minutes replace the scans, per day', () => {
+  const out = (day, to) => new Date(Date.parse(vnAt(day, to)) + (to < '12:00' ? 86400000 : 0)).toISOString();
+  const hourlyRates = [{ staff_id: 'a', valid_from: '2026-11-01', hourly_rate: 30000 }];
+  const sessions = [
+    { id: 'h5', staff_id: 'a', date: '2026-11-05', clock_in: vnAt('2026-11-05', '14:30'), clock_out: out('2026-11-05', '00:00') }, // trễ 30 phút: 570 phút trong ca
+    { id: 'h6', staff_id: 'a', date: '2026-11-06', clock_in: vnAt('2026-11-06', '14:00'), clock_out: out('2026-11-06', '01:00') }, // ra dư 60 phút: tự tính tăng ca
+  ];
+  const base = { year: 2026, month: 11, staffId: 'a', config: { overtime_rate: 40000 }, rules: LATE_RULES, lateRules: SHOP_LATE, hourlyRates, sessions };
+  const before = computeSalary(base);
+  assert.deepEqual([before.byDay['2026-11-05'], before.byDay['2026-11-06'], before.otAmt, before.lateAmt], [285000 - 50000, 300000 + 40000, 40000, 50000]);
+  const after = computeSalary({ ...base, dayOverrides: [
+    { staff_id: 'a', day: '2026-11-05', in_shift_min: 600, extra_min: null }, // chủ tính đủ 10 giờ: không trừ trễ
+    { staff_id: 'a', day: '2026-11-06', in_shift_min: null, extra_min: 30 },  // chỉ tính 30 phút tăng ca
+    { staff_id: 'b', day: '2026-11-06', in_shift_min: 0, extra_min: 0 },      // người khác: bỏ qua
+  ] });
+  assert.deepEqual([after.byDay['2026-11-05'], after.byDay['2026-11-06'], after.otAmt, after.lateAmt, after.hourly.minutes], [300000, 300000 + 20000, 20000, 0, 1200]);
+  const d5 = after.daily.find(d => d.day === '2026-11-05'), d6 = after.daily.find(d => d.day === '2026-11-06');
+  assert.deepEqual([d5.inShiftMin, d5.realInShiftMin, d5.lateCut, d5.override.inShiftMin, d5.hourRate], [600, 570, 0, 600, 30000]);
+  assert.deepEqual([d6.extraMin, d6.realExtraMin, d6.extraAmt, d6.otRate, d6.override.extraMin], [30, 60, 20000, 40000, 30]);
+  assert.ok(after.lateFree.includes('2026-11-05'), 'no late fine suggestion on a day the owner fixed');
+  // 0 phút = không tính tăng ca ngày đó; lương tháng: giờ trong ca gõ dưới nửa ca → ½ ngày công.
+  const none = computeSalary({ ...base, dayOverrides: [{ staff_id: 'a', day: '2026-11-06', extra_min: 0 }] });
+  assert.equal(none.otAmt, 0);
+  const monthly = computeSalary({ ...base, hourlyRates: [], config: { base_salary: 6000000, overtime_rate: 40000 }, dayOverrides: [{ staff_id: 'a', day: '2026-11-06', in_shift_min: 240 }] });
+  assert.deepEqual([monthly.daily.find(d => d.day === '2026-11-06').unit, monthly.workUnits], [0.5, 1.5]);
 });

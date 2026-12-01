@@ -828,13 +828,13 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   }, []);
   // Số lương đã chốt của tháng đang xem, ngày nghỉ của các đơn báo nghỉ, thưởng chuyên cần, danh sách lỗi,
   // gợi ý phạt đã xử lý, ngày / người ghi của khoản phạt.
-  const [payrollMonth, setPayrollMonth] = useState({ closes: [], leaveDays: [], autoClosed: [], bonuses: [], bonusSettings: null, fineRules: [], fineReviews: [], violationMeta: [], fineWaivers: [], hourlyRates: [], lateRules: [], closedRows: [], closedRules: [], holidayPay: [], returns: [], payouts: [], monthOver: false, claims: [], drinks: [], peerFines: [], peerDismissed: [] });
+  const [payrollMonth, setPayrollMonth] = useState({ closes: [], leaveDays: [], autoClosed: [], bonuses: [], bonusSettings: null, fineRules: [], fineReviews: [], violationMeta: [], fineWaivers: [], dayOverrides: [], hourlyRates: [], lateRules: [], closedRows: [], closedRules: [], holidayPay: [], returns: [], payouts: [], monthOver: false, claims: [], drinks: [], peerFines: [], peerDismissed: [] });
   const fetchPayrollMonth = useCallback(async () => {
     try {
       const r = await fetch(`/api/admin/workforce?payroll=1&year=${selYear}&month=${selMonth}`, { cache: 'no-store' });
       const j = await r.json().catch(() => ({}));
       if (r.ok) setPayrollMonth({ closes: j.closes || [], leaveDays: j.leaveDays || [], autoClosed: j.autoClosed || [], bonuses: j.bonuses || [],
-        bonusSettings: j.bonusSettings || null, fineRules: j.fineRules || [], fineReviews: j.fineReviews || [], violationMeta: j.violationMeta || [], fineWaivers: j.fineWaivers || [], hourlyRates: j.hourlyRates || [], lateRules: j.lateRules || [], closedRows: j.closedRows || [], closedRules: j.closedRules || [], holidayPay: j.holidayPay || [], returns: j.returns || [], payouts: j.payouts || [], monthOver: !!j.monthOver, reviews: j.reviews || [], faceHolds: j.faceHolds || [], claims: j.claims || [], drinks: j.drinks || [], peerFines: j.peerFines || [], peerDismissed: j.peerDismissed || [] });
+        bonusSettings: j.bonusSettings || null, fineRules: j.fineRules || [], fineReviews: j.fineReviews || [], violationMeta: j.violationMeta || [], fineWaivers: j.fineWaivers || [], dayOverrides: j.dayOverrides || [], hourlyRates: j.hourlyRates || [], lateRules: j.lateRules || [], closedRows: j.closedRows || [], closedRules: j.closedRules || [], holidayPay: j.holidayPay || [], returns: j.returns || [], payouts: j.payouts || [], monthOver: !!j.monthOver, reviews: j.reviews || [], faceHolds: j.faceHolds || [], claims: j.claims || [], drinks: j.drinks || [], peerFines: j.peerFines || [], peerDismissed: j.peerDismissed || [] });
     } catch { /* bảng lương vẫn tính được, chỉ thiếu số đã chốt */ }
   }, [selMonth, selYear]);
   // So khuôn mặt ở máy quầy (app): cài đặt, ai có mặt mẫu, ca sai mặt 3 lần chờ duyệt.
@@ -972,6 +972,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   }, [activeTab, attDayFilter]);
 
   // Attendance edit state
+  const [editingDay, setEditingDay] = useState(null); // { staffId, day } — đang gõ giờ tính lương của một ngày
   const [editingAtt, setEditingAtt] = useState(null); // { id, staff_id, date, clock_in, clock_out, work_hours, overtime_hours, note }
 
   const handleSaveAttEdit = async () => {
@@ -1124,6 +1125,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
     bonuses: payrollMonth.bonuses.filter(b => b.staff_id === staffId),
     claims: (payrollMonth.claims || []).filter(x => x.staff_id === staffId),
     drinks: (payrollMonth.drinks || []).filter(x => x.staff_id === staffId),
+    dayOverrides: payrollMonth.dayOverrides || [],
     rules, reviews: reviewList, hourlyRates: payrollMonth.hourlyRates.filter(r => r.staff_id === staffId),
     lateRules: lateRulesOf(payrollMonth.lateRules, staffId),
     // Ngày quán nghỉ chưa tới thì chưa tính (lương tạm tính đến hôm nay).
@@ -1919,6 +1921,45 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
         </tr>
       );
     };
+    // Gõ giờ tính lương của một ngày: giờ trong ca và phút tăng ca (giá tăng ca đã cài của người đó). Ô giữ nguyên số máy quét
+    // thì vẫn theo giờ quét (không gửi lên) — sửa tăng ca không làm mất trừ trễ của ngày đó.
+    const dayPayEditor = (wd, d) => {
+      const ov = d.override || {}, k = `dov:${s.id}:${wd}:`;
+      const initIn = ov.inShiftMin ?? d.realInShiftMin, initEx = ov.extraMin ?? d.realExtraMin;
+      const num = (key, init) => { const v = draftOf(k + key, String(init)); return v === '' ? 0 : Number(v) || 0; };
+      const inMin = num('inH', Math.floor(initIn / 60)) * 60 + num('inM', initIn % 60), exMin = num('exH', Math.floor(initEx / 60)) * 60 + num('exM', initEx % 60);
+      const hmIn = (key, init) => (
+        <input style={{ ...box, width: 52, textAlign: 'right' }} inputMode="numeric" value={draftOf(k + key, String(init))}
+          onChange={e => setDraft(k + key, e.target.value.replace(/\D/g, '').slice(0, 2))} />
+      );
+      const pair = (prefix, init) => (
+        <span style={{ display: 'flex', gap: 4, alignItems: 'center' }}>{hmIn(`${prefix}H`, Math.floor(init / 60))} giờ {hmIn(`${prefix}M`, init % 60)} phút</span>
+      );
+      const half = Math.round(d.shiftMin / 2);
+      const inText = d.hourly ? `${durationText(inMin)} × ${formatMoney(d.hourRate)}/giờ = ${formatMoney(Math.round(inMin / 60 * d.hourRate))}`
+        : inMin >= half ? '1 ngày công' : inMin > 0 ? '½ ngày công' : '0 ngày công';
+      const save = (inShift, extra) => editAction('set_day_override', { staff_id: s.id, day: wd, in_shift_min: inShift, extra_min: extra, note: draftOf(`${k}note`, ov.note || '') }, null, k)
+        .then(ok => ok && setEditingDay(null));
+      const bad = inMin > 1440 || exMin > 1440 || num('inM', 0) > 59 || num('exM', 0) > 59;
+      const keepIn = ov.inShiftMin === undefined || ov.inShiftMin === null, keepEx = ov.extraMin === undefined || ov.extraMin === null;
+      return (
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <strong style={{ flexBasis: '100%', fontSize: '0.8rem' }}>⏱ Giờ tính lương ngày {weekday(wd)} {ddmm(wd)} (máy quét: trong ca {durationText(d.realInShiftMin)}, ngoài ca được tính {durationText(d.realExtraMin)})</strong>
+          <label style={label}>Giờ trong ca{pair('in', initIn)}<span style={{ fontWeight: 400, color: '#64748b' }}>→ {inText}</span></label>
+          <label style={label}>Tăng ca{pair('ex', initEx)}<span style={{ fontWeight: 400, color: '#15803d' }}>→ {durationText(exMin)} × {formatMoney(d.otRate)}/giờ = +{formatMoney(Math.round(exMin / 60 * d.otRate))}</span></label>
+          <label style={label}>Ghi chú<input style={{ ...box, width: 170 }} value={draftOf(`${k}note`, ov.note || '')} placeholder="Lý do sửa…" onChange={e => setDraft(`${k}note`, e.target.value)} /></label>
+          {btn('💾 Lưu', () => (bad ? alert('Giờ phải từ 0 đến 24 giờ, phút từ 0 đến 59.')
+            : save(keepIn && inMin === d.realInShiftMin ? null : inMin, keepEx && exMin === d.realExtraMin ? null : exMin)), 'dark')}
+          {btn('Không tính tăng ca ngày này', () => save(keepIn ? null : ov.inShiftMin, 0))}
+          {d.override && btn('↺ Theo giờ quét', () => save(null, null), 'red')}
+          {btn('Huỷ', () => { dropDrafts(k); setEditingDay(null); })}
+          <div style={{ flexBasis: '100%', fontSize: '0.72rem', color: '#64748b', lineHeight: 1.45 }}>
+            Giờ quét thật vẫn giữ để đối chiếu. Sửa giờ trong ca thì ngày này không trừ trễ / về sớm nữa{d.hourly ? '' : ` (lương tháng / ngày: từ ${durationText(half)} trở lên = 1 ngày công, ít hơn = ½)`}.
+            Tăng ca tính theo giá tăng ca của người này; để 0 = không tính.
+          </div>
+        </div>
+      );
+    };
     const dayRow = wd => {
       if (offOf.has(wd) && !byWorkDay.has(wd) && !dailyOf.has(wd)) return offRow(wd);
       const d = dailyOf.get(wd), list = [...(byWorkDay.get(wd) || [])].sort((x, y) => String(x.clock_in).localeCompare(String(y.clock_in)));
@@ -1930,6 +1971,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
       const waiting = extras.some(a => !reviewMap[a.id] && !hoursOf(a).autoExtra);
       const attention = waiting || list.some(a => a.face_hold || autoClosed(a.id));
       const editing = list.find(a => a.id === editingAtt?.id);
+      const dayOpen = !!d && editingDay?.staffId === s.id && editingDay?.day === wd;
       const dayShift = rules ? shiftOf(rules, s.id, wd) : null;
       const cell = { verticalAlign: 'top', padding: '8px 10px', background: attention ? '#fffbeb' : undefined };
       const unitNote = !d || d.holiday || !list.some(a => a.clock_out) ? null
@@ -1947,8 +1989,12 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
             <td style={{ ...cell, minWidth: 110, maxWidth: 170 }}>
               {d ? <strong style={{ fontSize: '0.9rem', whiteSpace: 'nowrap' }}>{formatMoney(d.pay)}</strong> : <span style={{ color: '#94a3b8' }}>{list.some(a => a.face_hold) ? 'chưa tính' : '—'}</span>}
               {d?.holiday && small('quán nghỉ, có lương')}
-              {unitNote}
-              {d?.extraAmt > 0 && small(`gồm tăng ca +${formatMoney(d.extraAmt)}`, '#16a34a')}
+              {d?.hourly && !d.holiday && d.hourRate > 0 && list.some(a => a.clock_out)
+                ? small(`Trong ca ${durationText(d.inShiftMin)} × ${formatMoney(d.hourRate)}/giờ = ${formatMoney(Math.round(d.inShiftMin / 60 * d.hourRate))}`) : unitNote}
+              {d?.extraMin > 0 && small(`Tăng ca ${durationText(d.extraMin)} × ${formatMoney(d.otRate)}/giờ = +${formatMoney(d.extraAmt)}`, '#16a34a')}
+              {d?.override && small(`✍️ Chủ sửa giờ${d.override.inShiftMin !== null ? ` · máy quét trong ca ${durationText(d.realInShiftMin)}` : ''}${d.override.extraMin !== null ? ` · máy quét tăng ca ${durationText(d.realExtraMin)}` : ''}${d.override.note ? ` · ${d.override.note}` : ''}`, '#7c3aed')}
+              {d && !d.holiday && list.some(a => a.clock_out) && <div style={{ marginTop: 4 }}>{dayOpen ? mini('Huỷ', () => setEditingDay(null))
+                : mini('⏱ Sửa giờ tính lương', () => setEditingDay({ staffId: s.id, day: wd }))}</div>}
             </td>
             <td style={cell}>
               {d?.holiday && <span>🏖 Quán nghỉ</span>}
@@ -1997,6 +2043,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
               })}
             </td>
           </tr>
+          {dayOpen && <tr><td colSpan="4" style={{ background: '#f5f3ff', padding: '8px 10px' }}>{dayPayEditor(wd, d)}</td></tr>}
           {editing && (
             <tr>
               <td colSpan="4" style={{ background: '#eff6ff', padding: '8px 10px' }}>

@@ -807,6 +807,32 @@ test('the owner adds and edits drinks and records days off for a person; staff c
   assert.deepEqual(plain(state.payroll_leave_days.map(l => [l.request_id, l.from_date, l.to_date])), [[req.id, '2026-11-03', '2026-11-04']]);
 });
 
+test('the owner types the paid hours and overtime of one day; leaving both empty goes back to the scans', async () => {
+  const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  const state = shop({ payroll_day_overrides: [], payroll_closes: [] });
+  const admin = load(state, ADMIN);
+  const set = body => post(admin, { action: 'set_day_override', staff_id: STAFF.id, day: '2026-11-05', ...body });
+  assert.equal((await post(load(state, STAFF), { action: 'set_day_override', staff_id: STAFF.id, day: '2026-11-05', in_shift_min: 480 })).status, 403);
+  assert.equal((await set({ in_shift_min: 1500 })).status, 400, 'more than 24 hours');
+  assert.equal((await set({ extra_min: 1.5 })).status, 400);
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  assert.equal((await set({ day: tomorrow, in_shift_min: 60 })).status, 400, 'not a future day');
+  assert.equal((await set({ in_shift_min: 480, extra_min: '', note: 'quên quét' })).status, 200);
+  assert.deepEqual(plain(state.payroll_day_overrides.map(o => [o.staff_id, o.day, o.in_shift_min, o.extra_min, o.note, o.set_by])),
+    [[STAFF.id, '2026-11-05', 480, null, 'quên quét', 'Chủ quán']]);
+  assert.equal((await set({ in_shift_min: 480, extra_min: 0 })).status, 200);
+  assert.deepEqual([state.payroll_day_overrides.length, state.payroll_day_overrides[0].extra_min], [1, 0], 'same day updates the row');
+  const month = plain(await admin.GET({ url: 'http://x/api/admin/workforce?payroll=1&year=2026&month=11' })).body;
+  assert.equal(month.dayOverrides.length, 1, 'the pay page gets the typed hours');
+  assert.equal((await set({ in_shift_min: null, extra_min: null })).status, 200);
+  assert.equal(state.payroll_day_overrides.length, 0, 'both empty = back to the scans');
+  state.payroll_closes.push({ year: 2026, month: 11, staff_id: STAFF.id, snapshot: {} });
+  assert.equal((await set({ in_shift_min: 300 })).status, 409, 'closed month');
+  state.payroll_closes.length = 0;
+  state.__noTable = ['payroll_day_overrides'];
+  assert.equal((await set({ in_shift_min: 300 })).status, 503, 'before the migration');
+});
+
 test('the owner sets the shop late rule and a rule per person from today; staff cannot', async () => {
   const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
   const state = shop({ payroll_late_rules: [{ scope: 'shop', valid_from: '2026-11-04', allowed_minutes: 10, per_minute: true, fixed_amount: 50000, use_shop: false }] });
