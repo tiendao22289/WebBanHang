@@ -22,6 +22,8 @@ const fmt = (n) => String(n).padStart(2, '0');
 const formatMoney = (v) => Number(v || 0).toLocaleString('vi-VN') + 'đ';
 const vnToday = () => new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
 const ddmm = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+// Ngày 1 tháng trước (đổi ca lùi về cuối tháng trước được, nếu lương tháng đó chưa chốt).
+const prevMonthFirst = d => { const y = Number(d.slice(0, 4)), m = Number(d.slice(5, 7)); return m === 1 ? `${y - 1}-12-01` : `${y}-${String(m - 1).padStart(2, '0')}-01`; };
 // Giờ + ngày (giờ Việt Nam) của một mốc ISO: "21:05 06/11".
 const whenText = iso => { const d = new Date(Date.parse(iso) + 7 * 3600000).toISOString(); return `${d.slice(11, 16)} ${d.slice(8, 10)}/${d.slice(5, 7)}`; };
 // " (02/11 – 03/11)" cho đơn báo nghỉ có ngày nghỉ.
@@ -2450,8 +2452,8 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
         <div className="ps-edit">
           <SetRow label="Vào ca"><Time24 value={shiftEdit.start} onChange={v => setShiftEdit(p => ({ ...p, start: v }))} /></SetRow>
           <SetRow label="Hết ca"><Time24 value={shiftEdit.end} onChange={v => setShiftEdit(p => ({ ...p, end: v }))} /></SetRow>
-          <SetRow label="Áp dụng từ" sub="trong tháng này">
-            <input type="date" value={shiftEdit.from || vnToday()} min={`${vnToday().slice(0, 7)}-01`} max={vnToday()} onChange={e => setShiftEdit(p => ({ ...p, from: e.target.value || vnToday() }))} />
+          <SetRow label="Áp dụng từ" sub="từ ngày 1 tháng trước">
+            <input type="date" value={shiftEdit.from || vnToday()} min={prevMonthFirst(vnToday())} max={vnToday()} onChange={e => setShiftEdit(p => ({ ...p, from: e.target.value || vnToday() }))} />
           </SetRow>
           <div className="ps-ex"><SpanNote start={shiftEdit.start} end={shiftEdit.end} /></div>
           <div className="ps-save plain">

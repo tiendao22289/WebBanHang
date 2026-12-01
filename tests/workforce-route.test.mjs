@@ -260,16 +260,32 @@ test('a shift can start on an earlier day this month (a new hire who worked befo
   const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
   const first = `${today.slice(0, 7)}-01`;
   const lastMonth = new Date(Date.parse(`${first}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const twoBack = new Date(Date.parse(`${lastMonth.slice(0, 7)}-01T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
   const state = shop({ staff_shifts: [{ staff_id: STAFF.id, valid_from: today, start_time: '22:00', end_time: '02:00' }] });
   const admin = load(state, ADMIN);
   assert.equal((await post(load(state, STAFF), { action: 'save_shift', staff_id: STAFF.id, start_time: '22:00', end_time: '02:00', valid_from: first })).status, 403);
-  assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '22:00', end_time: '02:00', valid_from: lastMonth })).status, 400, 'not before this month');
+  assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '22:00', end_time: '02:00', valid_from: twoBack })).status, 400, 'not before last month');
   assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '22:00', end_time: '02:00', valid_from: '2999-01-01' })).status, 400, 'not in the future');
   assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '22:00', end_time: '02:00', valid_from: 'x' })).status, 400);
   assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '22:00', end_time: '02:00', valid_from: first })).status, 200);
   assert.deepEqual(plain(state.staff_shifts.map(s => [s.valid_from, s.start_time, s.end_time])), [[first, '22:00', '02:00']], 'one row from the 1st; the later row is gone');
   const after = (await load(state, ADMIN).GET({ url: 'http://x/api/admin/workforce?checkin=1' })).body.settings;
   assert.deepEqual([rules.shiftOf(after, STAFF.id, first).start, rules.shiftOf(after, STAFF.id, today).start], ['22:00', '22:00']);
+});
+
+test('a shift can start late last month (e.g. from the 24th) unless that person month is already closed', async () => {
+  const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  const first = `${today.slice(0, 7)}-01`;
+  const lastMonth = new Date(Date.parse(`${first}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const from = `${lastMonth.slice(0, 7)}-24`, y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7));
+  const state = shop({ staff_shifts: [{ staff_id: STAFF.id, valid_from: `${lastMonth.slice(0, 7)}-01`, start_time: '15:00', end_time: '00:00' }],
+    payroll_closes: [{ staff_id: STAFF.id, year: y, month: m }] });
+  const admin = load(state, ADMIN);
+  assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '13:00', end_time: '00:00', valid_from: from })).status, 409, 'closed month');
+  state.payroll_closes.length = 0;
+  assert.equal((await post(admin, { action: 'save_shift', staff_id: STAFF.id, start_time: '13:00', end_time: '00:00', valid_from: from })).status, 200);
+  const after = (await load(state, ADMIN).GET({ url: 'http://x/api/admin/workforce?checkin=1' })).body.settings;
+  assert.deepEqual([rules.shiftOf(after, STAFF.id, `${lastMonth.slice(0, 7)}-23`).start, rules.shiftOf(after, STAFF.id, from).start, rules.shiftOf(after, STAFF.id, today).start], ['15:00', '13:00', '13:00']);
 });
 
 test('closing a month saves each person\'s salary; closing again replaces it; reopening clears it', async () => {
