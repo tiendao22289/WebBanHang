@@ -828,13 +828,13 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   }, []);
   // Số lương đã chốt của tháng đang xem, ngày nghỉ của các đơn báo nghỉ, thưởng chuyên cần, danh sách lỗi,
   // gợi ý phạt đã xử lý, ngày / người ghi của khoản phạt.
-  const [payrollMonth, setPayrollMonth] = useState({ closes: [], leaveDays: [], autoClosed: [], bonuses: [], bonusSettings: null, fineRules: [], fineReviews: [], violationMeta: [], hourlyRates: [], lateRules: [], closedRows: [], closedRules: [], holidayPay: [], returns: [], payouts: [], monthOver: false, claims: [], drinks: [], peerFines: [], peerDismissed: [] });
+  const [payrollMonth, setPayrollMonth] = useState({ closes: [], leaveDays: [], autoClosed: [], bonuses: [], bonusSettings: null, fineRules: [], fineReviews: [], violationMeta: [], fineWaivers: [], hourlyRates: [], lateRules: [], closedRows: [], closedRules: [], holidayPay: [], returns: [], payouts: [], monthOver: false, claims: [], drinks: [], peerFines: [], peerDismissed: [] });
   const fetchPayrollMonth = useCallback(async () => {
     try {
       const r = await fetch(`/api/admin/workforce?payroll=1&year=${selYear}&month=${selMonth}`, { cache: 'no-store' });
       const j = await r.json().catch(() => ({}));
       if (r.ok) setPayrollMonth({ closes: j.closes || [], leaveDays: j.leaveDays || [], autoClosed: j.autoClosed || [], bonuses: j.bonuses || [],
-        bonusSettings: j.bonusSettings || null, fineRules: j.fineRules || [], fineReviews: j.fineReviews || [], violationMeta: j.violationMeta || [], hourlyRates: j.hourlyRates || [], lateRules: j.lateRules || [], closedRows: j.closedRows || [], closedRules: j.closedRules || [], holidayPay: j.holidayPay || [], returns: j.returns || [], payouts: j.payouts || [], monthOver: !!j.monthOver, reviews: j.reviews || [], faceHolds: j.faceHolds || [], claims: j.claims || [], drinks: j.drinks || [], peerFines: j.peerFines || [], peerDismissed: j.peerDismissed || [] });
+        bonusSettings: j.bonusSettings || null, fineRules: j.fineRules || [], fineReviews: j.fineReviews || [], violationMeta: j.violationMeta || [], fineWaivers: j.fineWaivers || [], hourlyRates: j.hourlyRates || [], lateRules: j.lateRules || [], closedRows: j.closedRows || [], closedRules: j.closedRules || [], holidayPay: j.holidayPay || [], returns: j.returns || [], payouts: j.payouts || [], monthOver: !!j.monthOver, reviews: j.reviews || [], faceHolds: j.faceHolds || [], claims: j.claims || [], drinks: j.drinks || [], peerFines: j.peerFines || [], peerDismissed: j.peerDismissed || [] });
     } catch { /* bảng lương vẫn tính được, chỉ thiếu số đã chốt */ }
   }, [selMonth, selYear]);
   // So khuôn mặt ở máy quầy (app): cài đặt, ai có mặt mẫu, ca sai mặt 3 lần chờ duyệt.
@@ -1511,9 +1511,9 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   // Lần bị báo lỗi chủ bỏ qua trong tháng (nhắc nhở, không trừ tiền) — vẫn lưu trong bảng lương để sau đối chiếu.
   const dismissedOf = staffId => (payrollMonth.peerDismissed || []).filter(x => x.staff_id === staffId).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   const vioCell = (staffId, c) => {
-    const list = finesOf(staffId), open = detail?.id === staffId && detail.kind === 'fines', unpriced = list.filter(x => !(Number(x.v.amount) > 0)).length;
+    const list = finesOf(staffId), open = detail?.id === staffId && detail.kind === 'fines', unpriced = list.filter(x => !(Number(x.v.amount) > 0) && !waivedFine(x.v)).length;
     const warned = dismissedOf(staffId).length;
-    if (!list.length && !warned) return <span style={{ color: '#94a3b8' }}>—</span>;
+    if (!list.length && !warned) return cellBtn(staffId, 'fines', false, <span style={{ color: '#94a3b8' }}>—</span>);
     return (
       <button onClick={() => setDetail(open ? null : { id: staffId, kind: 'fines' })} title="Bấm để xem từng lỗi"
         style={{ border: '1px solid #fecaca', background: open ? '#fee2e2' : '#fff5f5', borderRadius: 6, padding: '3px 8px', cursor: 'pointer', textAlign: 'left', font: 'inherit' }}>
@@ -1539,16 +1539,20 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   };
   // Sửa tiền / xoá từng khoản phạt ngay trong danh sách: lưu xong bảng lương tính lại. Lương tháng của người đó đã chốt thì chỉ xem
   // (máy chủ cũng chặn) — mở chốt trước rồi sửa.
+  // Khoản phạt chủ sửa về 0đ = miễn phạt (khác 0đ chưa định tiền).
+  const waivedIds = new Set(payrollMonth.fineWaivers || []);
+  const waivedFine = v => !(Number(v.amount) > 0) && waivedIds.has(v.id);
   const fineMoneyCell = (v, m, locked) => {
-    const key = `fine:${v.id}`, priced = Number(v.amount) > 0, editing = drafts[key] !== undefined;
+    const waived = waivedFine(v), priced = Number(v.amount) > 0 || waived, key = `fine:${v.id}`, editing = drafts[key] !== undefined;
+    // 0 = miễn phạt (giữ lỗi, không trừ tiền).
     const save = () => {
       const raw = String(draftOf(key, '')).replace(/\D/g, '');
-      if (!(Number(raw) > 0)) { alert('Nhập số tiền phạt. Muốn bỏ khoản này thì bấm 🗑.'); return; }
+      if (raw === '') { alert('Nhập số tiền phạt (0 = miễn phạt). Muốn bỏ hẳn khoản này thì bấm 🗑.'); return; }
       if (priced && Number(raw) === Number(v.amount)) { dropDrafts(key); return; }
       editAction('edit_violation', { id: v.id, amount: raw }, null, key);
     };
     const iconBtn = { border: 'none', background: 'none', cursor: 'pointer', padding: '2px 4px', fontSize: '0.85rem', lineHeight: 1 };
-    if (locked) return <span style={{ color: priced ? '#dc2626' : '#b45309' }}>{priced ? `-${formatMoney(v.amount)}` : 'chưa định tiền'}</span>;
+    if (locked) return <span style={{ color: waived ? '#1d4ed8' : priced ? '#dc2626' : '#b45309' }}>{waived ? '0đ · miễn phạt' : priced ? `-${formatMoney(v.amount)}` : 'chưa định tiền'}</span>;
     return (
       <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
         {editing || !priced ? <>
@@ -1559,7 +1563,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
           {editing && priced && <button style={smallBtn} onClick={() => dropDrafts(key)}>Huỷ</button>}
         </> : (
           <button onClick={() => setDraft(key, String(Math.round(Number(v.amount))))} title="Bấm để sửa số tiền"
-            style={{ ...iconBtn, color: '#dc2626', fontWeight: 700, fontSize: 'inherit', borderBottom: '1px dashed #fca5a5', borderRadius: 0 }}>-{formatMoney(v.amount)} ✏️</button>
+            style={{ ...iconBtn, color: waived ? '#1d4ed8' : '#dc2626', fontWeight: 700, fontSize: 'inherit', borderBottom: '1px dashed #fca5a5', borderRadius: 0 }}>{waived ? '0đ · miễn phạt' : `-${formatMoney(v.amount)}`} ✏️</button>
         )}
         <button style={iconBtn} title="Xoá khoản phạt" aria-label="Xoá khoản phạt" onClick={() => handleDeleteViolation(v.id, !!m?.kind)}>🗑</button>
       </span>
@@ -1574,11 +1578,10 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
           <strong style={{ fontSize: '0.85rem' }}>⚠️ Vi phạm tháng {selMonth}/{selYear} — {s.full_name}: {list.length} lỗi, trừ <span style={{ color: '#dc2626' }}>{formatMoney(total)}</span>
             {warned.length > 0 && <span style={{ color: '#1d4ed8' }}> · {warned.length} nhắc nhở</span>}</strong>
-          <button style={smallBtn} onClick={() => { setDetail(null); setVForm(p => ({ ...p, staff_id: s.id })); setActiveTab('violations'); }}>＋ Ghi lỗi mới</button>
           <button style={smallBtn} onClick={() => setDetail(null)}>Đóng</button>
         </div>
         <div style={{ fontSize: '0.74rem', color: locked ? '#b45309' : '#64748b', marginBottom: 6 }}>
-          {locked ? '🔒 Lương tháng này của người này đã chốt: mở chốt rồi mới sửa / xoá được.' : 'Bấm vào số tiền để sửa, 🗑 để xoá. Lưu xong bảng lương tự tính lại.'}
+          {locked ? '🔒 Lương tháng này của người này đã chốt: mở chốt rồi mới sửa / xoá được.' : 'Bấm vào số tiền để sửa (0 = miễn phạt: giữ lỗi, không trừ lương), 🗑 để xoá. Lưu xong bảng lương tự tính lại.'}
         </div>
         <div style={{ overflowX: 'auto' }}>
           <table className="payroll-table detail-list" style={{ width: '100%', maxWidth: 640, fontSize: '0.8rem' }}>
@@ -1618,13 +1621,16 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
           </table>
         </div>
         <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: 4 }}>🤖 lỗi máy gợi ý từ chấm công · 🙋 nhân viên tự ghi · 🚩 đồng nghiệp báo (nhắc nhở = chủ bỏ qua, không trừ tiền). 👁 = người bị báo đã bấm &quot;Tôi đã xem&quot; ở mục Thông báo lỗi. Tiền trừ vì đi trễ / về sớm tự động nằm ở cột Vào trễ / Về sớm, không ở đây.</div>
+        {currentUser?.role === 'admin' && !locked && <div style={{ marginTop: 8, background: 'white', border: '1px solid #fee2e2', borderRadius: 10, padding: '6px 12px' }}>
+          <strong style={{ fontSize: '0.8rem' }}>＋ Ghi lỗi mới</strong>{payParts(s).addFine}</div>}
       </div>
     );
   };
   // Đơn ứng lương / báo nghỉ của một người trong tháng đang xem (bỏ đơn đã từ chối).
   const monthRequests = (staffId, type) => requests.filter(r => r.staff_id === staffId && r.month === selMonth && r.year === selYear && r.request_type === type && r.status !== 'rejected');
   // Một dòng của phiếu lương trên điện thoại: tên trái, số phải; có kind + has thì bấm được ("›") và mở chi tiết ngay dưới dòng.
-  const slipRow = (s, { label, sub = null, value, tone = '', kind = null, has = false }) => {
+  const slipRow = (s, { label, sub = null, value, tone = '', kind = null, has: hasItems = false }) => {
+    const has = hasItems || (!!kind && currentUser?.role === 'admin');
     const open = has && detail?.id === s.id && detail.kind === kind;
     const body = <>
       <span className="slip-label">{label}{sub && <small>{sub}</small>}</span>
@@ -1641,13 +1647,15 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
     );
   };
   // Ô bấm được của Bảng lương: giữ nguyên nội dung ô, thêm khung + mũi tên; không có gì để xem thì để nguyên.
+  // Admin bấm được mọi ô (kể cả ô trống) để sửa / thêm ngay phần đó.
   const cellBtn = (staffId, kind, has, children) => {
-    if (!has) return children;
+    const canEdit = currentUser?.role === 'admin';
+    if (!has && !canEdit) return children;
     const open = detail?.id === staffId && detail.kind === kind;
     return (
-      <button onClick={() => setDetail(open ? null : { id: staffId, kind })} title="Bấm để xem từng ngày"
+      <button onClick={() => setDetail(open ? null : { id: staffId, kind })} title={canEdit ? 'Bấm để xem, sửa, thêm' : 'Bấm để xem từng ngày'}
         style={{ border: '1px solid #cbd5e1', background: open ? '#dbeafe' : '#f8fafc', borderRadius: 6, padding: '3px 8px', cursor: 'pointer', textAlign: 'left', font: 'inherit', color: 'inherit' }}>
-        {children}<div style={{ fontSize: '0.68rem', color: '#2563eb', whiteSpace: 'nowrap' }}>{open ? 'đóng ▴' : 'xem ▾'}</div>
+        {children}<div style={{ fontSize: '0.68rem', color: '#2563eb', whiteSpace: 'nowrap' }}>{open ? 'đóng ▴' : canEdit ? (has ? 'xem, sửa ▾' : 'sửa, thêm ▾') : 'xem ▾'}</div>
       </button>
     );
   };
@@ -1673,17 +1681,35 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
     return h.autoExtra ? { text: 'tự tính tăng ca', color: '#16a34a' } : { text: 'chờ duyệt', color: '#b45309' };
   };
   const DETAIL_TITLES = { early: '🌅 Vào sớm', late: '⏰ Vào trễ', stay: '🌙 Ra dư', leftEarly: '🚪 Về sớm', advance: '💵 Ứng lương', absent: '🛌 Nghỉ',
-    claims: '🧾 Chi hộ quán', claimcut: '🧾 Chi hộ quán', drinks: '🍺 Nước uống' };
+    claims: '🧾 Chi hộ quán', claimcut: '🧾 Chi hộ quán', drinks: '🍺 Nước uống', base: '💰 Lương cơ bản', days: '📅 Ngày công', hours: '🕒 Giờ làm', ot: '⏱ Tăng ca' };
+  // Phần sửa / thêm của admin mở ngay dưới ô (replace: thay hẳn danh sách chỉ-xem vì phần sửa đã có đủ từng dòng).
+  const DAY_KINDS = { early: 'Ngày có vào sớm', late: 'Ngày có vào trễ', stay: 'Ngày có ra dư', leftEarly: 'Ngày có về sớm' };
+  const editorOf = (s, kind) => {
+    const x = payParts(s);
+    if (DAY_KINDS[kind]) return { replace: true, el: x.days(f => f[kind] > 0, `✏️ ${DAY_KINDS[kind]}: sửa giờ vào / ra, thêm lượt`) };
+    if (kind === 'days' || kind === 'hours') return { replace: true, el: x.days() };
+    if (kind === 'ot') return { replace: true, el: x.days(f => f.ot, '✏️ Ngày có giờ ngoài ca: cho tính / không tính tăng ca, sửa giờ') };
+    if (kind === 'advance') return { replace: true, el: x.advances };
+    if (kind === 'drinks') return { replace: true, el: x.drinks };
+    if (kind === 'base') return { replace: true, el: x.base };
+    if (kind === 'absent') return { replace: false, el: x.absences };
+    return null;
+  };
   // Danh sách mở dưới dòng của người đó khi bấm một ô của Bảng lương.
   const detailPanel = (s, kind) => {
     if (kind === 'fines') return finesPanel(s);
     const c = calcSalary(s.id), isAdmin = currentUser?.role === 'admin';
+    const editor = isAdmin ? editorOf(s, kind) : null;
     const th = { padding: '6px 10px', whiteSpace: 'nowrap' }, td = { padding: '6px 10px', verticalAlign: 'top' };
     const dayCell = day => <td style={{ ...td, whiteSpace: 'nowrap', fontWeight: 700 }}>{weekday(day)} {ddmm(day)}</td>;
     const shiftText = x => (x.shift ? `${x.shift.start}–${x.shift.end}${x.shift.own ? ' riêng' : ''}` : '—');
     const vnDay = iso => new Date(Date.parse(iso) + 7 * 3600000).toISOString().slice(0, 10);
     let head = [], rows = [], summary = '', editHint = null;
-    if (['early', 'late', 'stay', 'leftEarly'].includes(kind)) {
+    if (kind === 'base') summary = baseText(c) || 'chưa đặt lương';
+    else if (kind === 'days') summary = daysText(c);
+    else if (kind === 'hours') summary = `${fmtNum(c.totalWorkH)} giờ${c.pendingH > 0 ? `, +${fmtNum(c.pendingH)} giờ ngoài ca chờ duyệt` : ''}`;
+    else if (kind === 'ot') summary = `${fmtNum(c.otHours)} giờ, +${formatMoney(c.otAmt)}${overtimeOn(s.id) ? '' : ' (người này không tăng ca)'}`;
+    else if (['early', 'late', 'stay', 'leftEarly'].includes(kind)) {
       const days = dayDetailsOf(s.id).filter(x => x[kind] > 0), total = days.reduce((a, x) => a + x[kind], 0);
       const cutOf = x => (kind === 'late' ? x.d?.lateCut || 0 : kind === 'leftEarly' ? x.d?.earlyCut || 0 : 0);
       const cutTotal = days.reduce((a, x) => a + cutOf(x), 0);
@@ -1793,18 +1819,19 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
       <div style={{ background: '#f8fbff', borderTop: '1px solid #dbeafe', padding: '10px 12px' }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
           <strong style={{ fontSize: '0.85rem' }}>{DETAIL_TITLES[kind]} tháng {selMonth}/{selYear} — {s.full_name}: {summary}</strong>
-          {isAdmin && <button style={smallBtn} onClick={() => { setDetail(null); setExpandedSalaryStaff(s.id); }}>✏️ Mở Sửa</button>}
+          {isAdmin && <button style={smallBtn} onClick={() => { setDetail(null); setExpandedSalaryStaff(s.id); }}>✏️ Mở Sửa cả người</button>}
           <button style={smallBtn} onClick={() => setDetail(null)}>Đóng</button>
         </div>
-        {rows.length === 0 ? <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Không có gì trong tháng này.</div> : (
+        {!editor?.replace && (rows.length === 0 ? <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Không có gì trong tháng này.</div> : (
           <div style={{ overflowX: 'auto' }}>
             <table className="payroll-table detail-list" style={{ width: '100%', maxWidth: 720, fontSize: '0.8rem' }}>
               <thead><tr>{head.map(h => <th key={h} style={th}>{h}</th>)}</tr></thead>
               <tbody>{rows}</tbody>
             </table>
           </div>
-        )}
-        {editHint && <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: 4 }}>{editHint}</div>}
+        ))}
+        {!editor && editHint && <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: 4 }}>{editHint}</div>}
+        {editor && <div style={{ marginTop: 8 }}>{editor.el}</div>}
       </div>
     );
   };
@@ -1828,7 +1855,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
     if (!r || !r.own) return 'theo mặc định của quán';
     return `riêng: ${lateBrief(r, 'về sớm như mặc định')}`;
   };
-  const payEditor = s => {
+  const payParts = s => {
     const live = calcSalary(s.id), closed = closeOf(s.id);
     const atts = attendance.filter(a => a.staff_id === s.id);
     const mine = requests.filter(r => r.staff_id === s.id && r.month === selMonth && r.year === selYear && r.status !== 'rejected');
@@ -1987,29 +2014,37 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
         </React.Fragment>
       );
     };
-    return (
-      <div style={{ background: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '10px 12px' }}>
-        <div style={{ fontSize: '0.8rem', color: '#334155', marginBottom: 8, lineHeight: 1.6 }}>
-          ✏️ <strong>Sửa lương tháng {selMonth}/{selYear} — {s.full_name}</strong>. Sửa ở đây thì ngày công, giờ làm, tăng ca và thực lĩnh tự tính lại.
-          {' '}Hiện tính ra: <strong>{daysText(live)}</strong> → {formatMoney(live.basePay)}, tăng ca {formatMoney(live.otAmt)}, thực lĩnh <strong>{formatMoney(live.net)}</strong>.
-          {closed && <div style={{ color: '#b45309' }}>🔒 Tháng này đã chốt lương cho người này: sửa xong thì bấm Mở chốt rồi chốt lại để lấy số mới.</div>}
-        </div>
-        <div style={{ ...section, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: '0.8rem', color: '#475569' }}>
-          <span>⚙️ {settingsText(s.id)}</span>
-          <button style={smallBtn} onClick={() => openStaffSettings(s.id, 'pay')}>💰 Đổi lương, kỳ trả lương</button>
-          <button style={smallBtn} onClick={() => openStaffSettings(s.id, 'shift')}>⏰ Đổi ca, đi trễ / về sớm</button>
-          <button style={smallBtn} onClick={() => openStaffSettings(s.id)}>⚙️ Mọi cài đặt của người này</button>
-        </div>
-
+    // Từng phần của hộp Sửa: dùng trong hộp ✏️ Sửa và trong khung mở dưới mỗi ô của Bảng lương (bấm ô nào thì sửa / thêm ngay phần đó).
+    // Ngày nào có vào sớm / trễ / ra dư / về sớm / giờ ngoài ca (để ô Vào trễ chỉ hiện những ngày có trễ…).
+    const flagsOfDay = wd => {
+      const d = dailyOf.get(wd), list = byWorkDay.get(wd) || [];
+      if (!d && !list.length) return {};
+      const f = d ? { late: d.late, leftEarly: d.leftEarly, early: d.early, stay: d.stay } : (x => ({ late: x.late, leftEarly: x.leftEarly, early: x.early, stay: x.stayed }))(dayFlags(list, rules));
+      return { ...f, ot: d?.extraAmt > 0 || list.some(a => a.clock_out && hoursOf(a).earlyMs + hoursOf(a).stayMs > 0) };
+    };
+    const addShiftRow = (
+      <div style={{ ...row, alignItems: 'flex-end' }}>
+        <strong style={{ flexBasis: '100%', fontSize: '0.78rem' }}>+ Thêm lượt (nhân viên quên quét cả lúc vào)</strong>
+        <label style={label}>Vào<DateTime24 value={newIn} onChange={v => setDraft(`att:${s.id}:in`, v)} /></label>
+        <label style={label}>Ra<DateTime24 value={newOut} onChange={v => setDraft(`att:${s.id}:out`, v)} /></label>
+        {textIn(`att:${s.id}:note`, 'Ghi chú (vd: quên quét mã)', 170)}
+        {btn('Thêm lượt', () => editAction('add_attendance', { staff_id: s.id, clock_in: isoOf(newIn), clock_out: isoOf(newOut), note: draftOf(`att:${s.id}:note`, '') }, null, `att:${s.id}:`), 'dark')}
+      </div>
+    );
+    // only(flags, ngày): chỉ những ngày cần; title: tiêu đề riêng của ô đó.
+    const daysSection = (only = null, title = null) => {
+      const keys = only ? dayKeys.filter(wd => only(flagsOfDay(wd), wd)) : dayKeys;
+      return (
         <div style={section}>
-          {head(`📅 Từng ngày trong tháng (${workedDays} ngày đi làm, ${off.list.length} ngày nghỉ, ${atts.length} lượt chấm công)`)}
-          {off.list.length > 0 && <div style={{ fontSize: '0.78rem', color: '#b91c1c', marginBottom: 4 }}>
+          {head(title || `📅 Từng ngày trong tháng (${workedDays} ngày đi làm, ${off.list.length} ngày nghỉ, ${atts.length} lượt chấm công)`)}
+          {!only && off.list.length > 0 && <div style={{ fontSize: '0.78rem', color: '#b91c1c', marginBottom: 4 }}>
             🛌 Nghỉ {off.list.length} ngày quán mở{off.approved ? ` · ${off.approved} có phép` : ''}{off.unexcused ? ` · ${off.unexcused} không phép (không quét mã)` : ''}: không có ngày công nên không có lương những ngày này.</div>}
           <div style={{ fontSize: '0.74rem', color: '#64748b', marginBottom: 6, lineHeight: 1.5 }}>
-            Mỗi ngày một dòng, ngày mới nhất ở trên. Lượt dọn quán sau nửa đêm nằm ở ngày của ca. Dòng nền vàng: ngày cần xem
-            (giờ ngoài ca chờ duyệt, quên ra ca, sai mặt).
+            {only ? 'Sửa giờ vào / ra, xoá lượt quét nhầm, cho tính hay không tính giờ ngoài ca ngay ở đây: ngày công, giờ làm, tăng ca và thực lĩnh tự tính lại.'
+              : <>Mỗi ngày một dòng, ngày mới nhất ở trên. Lượt dọn quán sau nửa đêm nằm ở ngày của ca. Dòng nền vàng: ngày cần xem
+                (giờ ngoài ca chờ duyệt, quên ra ca, sai mặt).</>}
           </div>
-          {dayKeys.length === 0 ? <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Chưa có lượt chấm công nào trong tháng.</div> : (
+          {keys.length === 0 ? <div style={{ fontSize: '0.8rem', color: '#94a3b8' }}>{only ? 'Không có ngày nào trong tháng này.' : 'Chưa có lượt chấm công nào trong tháng.'}</div> : (
             <div style={{ overflowX: 'auto' }}>
               <table className="payroll-table day-merge" style={{ width: 'auto', minWidth: 600, fontSize: '0.8rem' }}>
                 <thead>
@@ -2020,92 +2055,159 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                     <th style={{ padding: '8px 10px' }}>So với ca: trễ, về sớm, ngoài ca</th>
                   </tr>
                 </thead>
-                <tbody>{dayKeys.map(dayRow)}</tbody>
+                <tbody>{keys.map(dayRow)}</tbody>
               </table>
             </div>
           )}
-          <div style={{ ...row, alignItems: 'flex-end' }}>
-            <strong style={{ flexBasis: '100%', fontSize: '0.78rem' }}>+ Thêm lượt (nhân viên quên quét cả lúc vào)</strong>
-            <label style={label}>Vào<DateTime24 value={newIn} onChange={v => setDraft(`att:${s.id}:in`, v)} /></label>
-            <label style={label}>Ra<DateTime24 value={newOut} onChange={v => setDraft(`att:${s.id}:out`, v)} /></label>
-            {textIn(`att:${s.id}:note`, 'Ghi chú (vd: quên quét mã)', 170)}
-            {btn('Thêm lượt', () => editAction('add_attendance', { staff_id: s.id, clock_in: isoOf(newIn), clock_out: isoOf(newOut), note: draftOf(`att:${s.id}:note`, '') }, null, `att:${s.id}:`), 'dark')}
-          </div>
+          {addShiftRow}
         </div>
-
-        <div style={section}>
-          {head(`💵 Ứng lương (${formatMoney(advances.filter(r => r.status === 'approved').reduce((t, r) => t + Number(r.amount || 0), 0))})`)}
-          {advances.map(r => {
-            const key = `adv:${r.id}`, changed = drafts[key] !== undefined && Number(drafts[key]) !== Number(r.amount);
-            return (
-              <div key={r.id} style={row}>
-                <span style={{ minWidth: 42, color: '#64748b' }}>{ddmm(new Date(Date.parse(r.created_at) + 7 * 3600000).toISOString().slice(0, 10))}</span>
-                <span style={{ flex: 1, minWidth: 120 }}>{r.reason}{r.status === 'pending' ? <strong style={{ color: '#b45309' }}> · chờ duyệt</strong> : ''}</span>
-                {moneyIn(key, String(r.amount || ''))}
-                {changed && btn('Lưu', () => editAction('edit_request', { id: r.id, amount: drafts[key] }, null, key), 'dark')}
-                {r.status === 'pending' && btn('Duyệt', () => editAction('decide_request', { id: r.id, status: 'approved' }))}
-                {btn('Xoá', () => editAction('delete_request', { id: r.id }, `Xoá khoản ứng ${formatMoney(r.amount)} (${r.reason})?`), 'red')}
-              </div>
-            );
-          })}
-          <div style={row}>
-            {moneyIn(`newadv:${s.id}:amount`, '')}
-            {dateIn(`newadv:${s.id}:date`, day)}
-            {textIn(`newadv:${s.id}:reason`, 'Lý do (vd: ứng tiền mặt)', 160)}
-            {btn('+ Ghi ứng lương', () => (draftOf(`newadv:${s.id}:amount`, '') ? editAction('add_advance', { staff_id: s.id, amount: draftOf(`newadv:${s.id}:amount`, ''), date: draftOf(`newadv:${s.id}:date`, day), reason: draftOf(`newadv:${s.id}:reason`, '') }, null, `newadv:${s.id}:`) : alert('Nhập số tiền ứng.')), 'dark')}
-          </div>
-        </div>
-
-        <div style={section}>
-          {head(`⚠️ Phạt (${formatMoney(fines.reduce((t, v) => t + Number(v.amount || 0), 0))})`)}
-          {fines.map(v => {
-            const key = `fine:${v.id}`, changed = drafts[key] !== undefined && Number(drafts[key]) !== Number(v.amount);
-            return (
-              <div key={v.id} style={row}>
-                <span style={{ minWidth: 42, color: '#64748b' }}>{fineDate(v.id) ? ddmm(fineDate(v.id)) : ''}</span>
-                <span style={{ flex: 1, minWidth: 120 }}>{v.reason}</span>
-                {moneyIn(key, String(v.amount || ''))}
-                {changed && btn('Lưu', () => editAction('edit_violation', { id: v.id, amount: drafts[key] }, null, key), 'dark')}
-                {btn('Xoá', () => editAction('delete_violation', { id: v.id }, `Xoá khoản phạt ${formatMoney(v.amount)} (${v.reason})?`), 'red')}
-              </div>
-            );
-          })}
-          <div style={row}>
-            {moneyIn(`newfine:${s.id}:amount`, '')}
-            {dateIn(`newfine:${s.id}:date`, day)}
-            {textIn(`newfine:${s.id}:reason`, 'Lý do phạt', 160)}
-            {btn('+ Ghi phạt', () => (draftOf(`newfine:${s.id}:amount`, '') && draftOf(`newfine:${s.id}:reason`, '').trim()
-              ? editAction('add_violation', { staff_id: s.id, amount: draftOf(`newfine:${s.id}:amount`, ''), date: draftOf(`newfine:${s.id}:date`, day), reason: draftOf(`newfine:${s.id}:reason`, '') }, null, `newfine:${s.id}:`)
-              : alert('Nhập số tiền và lý do phạt.')), 'dark')}
-          </div>
-        </div>
-
-        <div style={section}>
-          {head('⭐ Thưởng chuyên cần')}
-          {bonus || payrollMonth.monthOver ? (
-            <div style={{ ...row, borderTop: 'none' }}>
-              {moneyIn(`bonus:${s.id}`, bonus ? String(bonus.amount) : '')}
-              {btn(bonus ? 'Lưu' : 'Thưởng', () => (draftOf(`bonus:${s.id}`, bonus ? String(bonus.amount) : '') ? editAction('decide_bonus', { staff_id: s.id, year: selYear, month: selMonth, amount: draftOf(`bonus:${s.id}`, bonus ? String(bonus.amount) : '') }, null, `bonus:${s.id}`) : alert('Nhập số tiền thưởng.')), 'dark')}
-              {bonus && btn('Bỏ thưởng', () => editAction('remove_bonus', { staff_id: s.id, year: selYear, month: selMonth }, `Bỏ thưởng chuyên cần của ${s.full_name}?`, `bonus:${s.id}`), 'red')}
+      );
+    };
+    const advancesSection = (
+      <div style={section}>
+        {head(`💵 Ứng lương (${formatMoney(advances.filter(r => r.status === 'approved').reduce((t, r) => t + Number(r.amount || 0), 0))})`)}
+        {advances.map(r => {
+          const key = `adv:${r.id}`, changed = drafts[key] !== undefined && Number(drafts[key]) !== Number(r.amount);
+          return (
+            <div key={r.id} style={row}>
+              <span style={{ minWidth: 42, color: '#64748b' }}>{ddmm(new Date(Date.parse(r.created_at) + 7 * 3600000).toISOString().slice(0, 10))}</span>
+              <span style={{ flex: 1, minWidth: 120 }}>{r.reason}{r.status === 'pending' ? <strong style={{ color: '#b45309' }}> · chờ duyệt</strong> : ''}</span>
+              {moneyIn(key, String(r.amount || ''))}
+              {changed && btn('Lưu', () => editAction('edit_request', { id: r.id, amount: drafts[key] }, null, key), 'dark')}
+              {r.status === 'pending' && btn('Duyệt', () => editAction('decide_request', { id: r.id, status: 'approved' }))}
+              {btn('Xoá', () => editAction('delete_request', { id: r.id }, `Xoá khoản ứng ${formatMoney(r.amount)} (${r.reason})?`), 'red')}
             </div>
-          ) : <div style={{ fontSize: '0.8rem', color: '#64748b' }}>Hết tháng mới duyệt thưởng chuyên cần được.</div>}
+          );
+        })}
+        <div style={row}>
+          {moneyIn(`newadv:${s.id}:amount`, '')}
+          {dateIn(`newadv:${s.id}:date`, day)}
+          {textIn(`newadv:${s.id}:reason`, 'Lý do (vd: ứng tiền mặt)', 160)}
+          {btn('+ Ghi ứng lương', () => (draftOf(`newadv:${s.id}:amount`, '') ? editAction('add_advance', { staff_id: s.id, amount: draftOf(`newadv:${s.id}:amount`, ''), date: draftOf(`newadv:${s.id}:date`, day), reason: draftOf(`newadv:${s.id}:reason`, '') }, null, `newadv:${s.id}:`) : alert('Nhập số tiền ứng.')), 'dark')}
         </div>
-
-        {absences.length > 0 && (
-          <div style={section}>
-            {head('🛌 Đơn báo nghỉ')}
-            {absences.map(r => (
-              <div key={r.id} style={row}>
-                <span style={{ flex: 1, minWidth: 140 }}>{fmtNum(r.days)} ngày{leaveText(leaveOf(r.id))} — {r.reason}{r.status === 'pending' ? <strong style={{ color: '#b45309' }}> · chờ duyệt</strong> : ''}</span>
-                {btn('Xoá đơn', () => editAction('delete_request', { id: r.id }, 'Xoá đơn báo nghỉ này?'), 'red')}
-              </div>
-            ))}
+      </div>
+    );
+    const addFineRow = (
+      <div style={row}>
+        {moneyIn(`newfine:${s.id}:amount`, '')}
+        {dateIn(`newfine:${s.id}:date`, day)}
+        {textIn(`newfine:${s.id}:reason`, 'Lý do phạt', 160)}
+        {btn('+ Ghi phạt', () => (draftOf(`newfine:${s.id}:amount`, '') && draftOf(`newfine:${s.id}:reason`, '').trim()
+          ? editAction('add_violation', { staff_id: s.id, amount: draftOf(`newfine:${s.id}:amount`, ''), date: draftOf(`newfine:${s.id}:date`, day), reason: draftOf(`newfine:${s.id}:reason`, '') }, null, `newfine:${s.id}:`)
+          : alert('Nhập số tiền và lý do phạt.')), 'dark')}
+      </div>
+    );
+    const finesSection = (
+      <div style={section}>
+        {head(`⚠️ Phạt (${formatMoney(fines.reduce((t, v) => t + Number(v.amount || 0), 0))})`)}
+        {fines.map(v => {
+          const key = `fine:${v.id}`, changed = drafts[key] !== undefined && drafts[key] !== '' && Number(drafts[key]) !== Number(v.amount);
+          return (
+            <div key={v.id} style={row}>
+              <span style={{ minWidth: 42, color: '#64748b' }}>{fineDate(v.id) ? ddmm(fineDate(v.id)) : ''}</span>
+              <span style={{ flex: 1, minWidth: 120 }}>{v.reason}{waivedFine(v) ? <strong style={{ color: '#1d4ed8' }}> · miễn phạt</strong> : !(Number(v.amount) > 0) ? <strong style={{ color: '#b45309' }}> · chưa định tiền</strong> : ''}</span>
+              {moneyIn(key, String(v.amount ?? ''))}
+              {changed && btn('Lưu', () => editAction('edit_violation', { id: v.id, amount: drafts[key] }, null, key), 'dark')}
+              {btn('Xoá', () => editAction('delete_violation', { id: v.id }, `Xoá khoản phạt ${formatMoney(v.amount)} (${v.reason})?`), 'red')}
+            </div>
+          );
+        })}
+        {addFineRow}
+        <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: 4 }}>Sửa số tiền về 0 = miễn phạt: vẫn giữ lỗi để đối chiếu, không trừ lương.</div>
+      </div>
+    );
+    const bonusSection = (
+      <div style={section}>
+        {head('⭐ Thưởng chuyên cần')}
+        {bonus || payrollMonth.monthOver ? (
+          <div style={{ ...row, borderTop: 'none' }}>
+            {moneyIn(`bonus:${s.id}`, bonus ? String(bonus.amount) : '')}
+            {btn(bonus ? 'Lưu' : 'Thưởng', () => (draftOf(`bonus:${s.id}`, bonus ? String(bonus.amount) : '') ? editAction('decide_bonus', { staff_id: s.id, year: selYear, month: selMonth, amount: draftOf(`bonus:${s.id}`, bonus ? String(bonus.amount) : '') }, null, `bonus:${s.id}`) : alert('Nhập số tiền thưởng.')), 'dark')}
+            {bonus && btn('Bỏ thưởng', () => editAction('remove_bonus', { staff_id: s.id, year: selYear, month: selMonth }, `Bỏ thưởng chuyên cần của ${s.full_name}?`, `bonus:${s.id}`), 'red')}
           </div>
-        )}
+        ) : <div style={{ fontSize: '0.8rem', color: '#64748b' }}>Hết tháng mới duyệt thưởng chuyên cần được.</div>}
+      </div>
+    );
+    const absencesSection = (
+      <div style={section}>
+        {head('🛌 Ngày nghỉ, đơn báo nghỉ')}
+        {absences.map(r => (
+          <div key={r.id} style={row}>
+            <span style={{ flex: 1, minWidth: 140 }}>{fmtNum(r.days)} ngày{leaveText(leaveOf(r.id))} — {r.reason}{r.status === 'pending' ? <strong style={{ color: '#b45309' }}> · chờ duyệt</strong> : ''}</span>
+            {r.status === 'pending' && btn('Duyệt', () => editAction('decide_request', { id: r.id, status: 'approved' }))}
+            {btn('Xoá đơn', () => editAction('delete_request', { id: r.id }, 'Xoá đơn báo nghỉ này?'), 'red')}
+          </div>
+        ))}
+        <div style={{ ...row, alignItems: 'flex-end' }}>
+          <label style={label}>Nghỉ từ ngày{dateIn(`newoff:${s.id}:from`, day)}</label>
+          <label style={label}>Đến ngày{dateIn(`newoff:${s.id}:to`, draftOf(`newoff:${s.id}:from`, day))}</label>
+          {textIn(`newoff:${s.id}:reason`, 'Lý do (vd: nghỉ ốm)', 160)}
+          {btn('+ Ghi ngày nghỉ', () => editAction('add_absence', { staff_id: s.id, from_date: draftOf(`newoff:${s.id}:from`, day),
+            to_date: draftOf(`newoff:${s.id}:to`, draftOf(`newoff:${s.id}:from`, day)), reason: draftOf(`newoff:${s.id}:reason`, '') }, null, `newoff:${s.id}:`), 'dark')}
+        </div>
+        <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginTop: 4 }}>Chủ ghi = nghỉ có phép (đã duyệt). Ngày nghỉ không có ngày công nên không có lương; có đi làm thì thêm lượt chấm công ở ô Ngày công.</div>
+      </div>
+    );
+    const drinkRows = live.drinkList || [];
+    const qtyIn = (key, init) => <input style={{ ...box, width: 52 }} inputMode="numeric" aria-label="Số chai / lon" value={draftOf(key, init)} onChange={e => setDraft(key, e.target.value.replace(/\D/g, ''))} />;
+    const drinksSection = (
+      <div style={section}>
+        {head(`🍺 Nước uống (${formatMoney(live.drinkAmt || 0)})`)}
+        {drinkRows.map(x => {
+          const key = `drink:${x.id}:`, name = draftOf(`${key}name`, x.name), qty = draftOf(`${key}qty`, String(x.qty)), price = draftOf(`${key}price`, String(x.price));
+          const changed = name !== x.name || Number(qty) !== Number(x.qty) || Number(price) !== Number(x.price);
+          return (
+            <div key={x.id} style={row}>
+              <span style={{ minWidth: 42, color: '#64748b' }}>{ddmm(x.day)}</span>
+              <input style={{ ...box, width: 130 }} aria-label="Uống gì" value={name} onChange={e => setDraft(`${key}name`, e.target.value)} />
+              {qtyIn(`${key}qty`, String(x.qty))}<span>×</span>{moneyIn(`${key}price`, String(x.price), 'Giá 1 chai')}
+              <strong style={{ color: '#dc2626', whiteSpace: 'nowrap' }}>−{formatMoney((Number(qty) || 0) * (Number(price) || 0))}</strong>
+              {changed && btn('Lưu', () => editAction('edit_drink', { id: x.id, name, qty: Number(qty), unit_price: price }, null, key), 'dark')}
+              {btn('Xoá', () => editAction('delete_drink', { id: x.id }, `Xoá lần ghi "${x.name} × ${x.qty}" (${formatMoney(x.amount)}) của ${s.full_name}?`), 'red')}
+            </div>
+          );
+        })}
+        <div style={row}>
+          {dateIn(`newdrink:${s.id}:date`, day)}
+          {textIn(`newdrink:${s.id}:name`, 'Uống gì (vd: Bia Tiger)', 140)}
+          {qtyIn(`newdrink:${s.id}:qty`, '1')}<span>×</span>{moneyIn(`newdrink:${s.id}:price`, '', 'Giá 1 chai')}
+          {btn('+ Ghi nước uống', () => editAction('add_drink', { staff_id: s.id, date: draftOf(`newdrink:${s.id}:date`, day), name: draftOf(`newdrink:${s.id}:name`, ''),
+            qty: Number(draftOf(`newdrink:${s.id}:qty`, '1')), unit_price: draftOf(`newdrink:${s.id}:price`, '') }, null, `newdrink:${s.id}:`), 'dark')}
+        </div>
+      </div>
+    );
+    const settingsSection = (
+      <div style={{ ...section, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: '0.8rem', color: '#475569' }}>
+        <span>⚙️ {settingsText(s.id)}</span>
+        <button style={smallBtn} onClick={() => openStaffSettings(s.id, 'pay')}>💰 Đổi lương, kỳ trả lương</button>
+        <button style={smallBtn} onClick={() => openStaffSettings(s.id, 'shift')}>⏰ Đổi ca, đi trễ / về sớm</button>
+        <button style={smallBtn} onClick={() => openStaffSettings(s.id)}>⚙️ Mọi cài đặt của người này</button>
+      </div>
+    );
+    // Lương cơ bản / cách trả (Tháng, Ngày, Giờ), tăng ca, ngày phát: đúng thẻ 💰 Lương ở trang của người đó, lưu ngay tại đây.
+    const baseSection = <div style={section}>{head('💰 Lương, cách trả lương, tăng ca')}{payCard(s)}</div>;
+    return { live, closed, days: daysSection, advances: advancesSection, fines: finesSection, addFine: addFineRow, bonus: bonusSection,
+      absences: absencesSection, drinks: drinksSection, settings: settingsSection, base: baseSection };
+  };
+  const payEditor = s => {
+    const x = payParts(s), { live, closed } = x;
+    return (
+      <div style={{ background: '#f8fafc', borderTop: '1px solid #e2e8f0', padding: '10px 12px' }}>
+        <div style={{ fontSize: '0.8rem', color: '#334155', marginBottom: 8, lineHeight: 1.6 }}>
+          ✏️ <strong>Sửa lương tháng {selMonth}/{selYear} — {s.full_name}</strong>. Sửa ở đây thì ngày công, giờ làm, tăng ca và thực lĩnh tự tính lại.
+          {' '}Hiện tính ra: <strong>{daysText(live)}</strong> → {formatMoney(live.basePay)}, tăng ca {formatMoney(live.otAmt)}, thực lĩnh <strong>{formatMoney(live.net)}</strong>.
+          {closed && <div style={{ color: '#b45309' }}>🔒 Tháng này đã chốt lương cho người này: sửa xong thì bấm Mở chốt rồi chốt lại để lấy số mới.</div>}
+        </div>
+        {x.settings}
+        {x.days()}
+        {x.advances}
+        {x.fines}
+        {x.bonus}
+        {x.absences}
+        {x.drinks}
       </div>
     );
   };
-
   // --- Delete violation ---
   const handleDeleteViolation = async (id, fromHint = false) => {
     if (!confirm(fromHint ? 'Xoá khoản phạt này? Gợi ý phạt sẽ hiện lại để bạn xử lý lại.' : 'Xoá khoản phạt này?')) return;
@@ -3026,7 +3128,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                 {(c.vioAmt > 0 || viewFines.length > 0) && row(`Phạt (${viewFines.length} lỗi)`, `−${formatMoney(c.vioAmt)}`, '#dc2626')}
                 {viewFines.length > 0 && (
                   <div style={{ fontSize: '0.76rem', color: '#64748b', padding: '2px 0 6px', borderBottom: '1px solid #f1f5f9' }}>
-                    {viewFines.map((v, i) => <div key={v.id || i}>• {v.date ? `${weekday(v.date)} ${ddmm(v.date)} · ` : ''}{v.self ? '🙋 ' : v.peer ? '🚩 bị báo · ' : ''}{v.reason}{v.note ? ` (${v.note})` : ''} — {Number(v.amount) > 0 ? `trừ ${formatMoney(v.amount)}` : 'chờ chủ quán định tiền'}</div>)}
+                    {viewFines.map((v, i) => <div key={v.id || i}>• {v.date ? `${weekday(v.date)} ${ddmm(v.date)} · ` : ''}{v.self ? '🙋 ' : v.peer ? '🚩 bị báo · ' : ''}{v.reason}{v.note ? ` (${v.note})` : ''} — {Number(v.amount) > 0 ? `trừ ${formatMoney(v.amount)}` : v.waived ? 'chủ quán miễn phạt, không trừ tiền' : 'chờ chủ quán định tiền'}</div>)}
                     {viewFines.some(v => v.peer) && <div>🚩 = bị đồng nghiệp báo, chủ quán đã duyệt — xem chi tiết ở <Link href={NOTICES_HREF} style={{ color: '#2563eb', fontWeight: 700 }}>Thông báo lỗi</Link>.</div>}
                   </div>
                 )}
@@ -3561,7 +3663,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                         {/* Một hàng: tên · công · trễ · ứng · phạt · nước uống · thực lĩnh (tên cột ghi một lần ở đầu danh sách). Bấm để mở phiếu lương. */}
                         {(() => {
                           const lt = lateTallyOf(s.id), advN = monthRequests(s.id, 'advance').length, fines = finesOf(s.id);
-                          const unpriced = fines.filter(x => !(Number(x.v.amount) > 0)).length;
+                          const unpriced = fines.filter(x => !(Number(x.v.amount) > 0) && !waivedFine(x.v)).length;
                           const days = c.rule === 'days' ? c.workUnits : c.workDays;
                           const none = <span className="sc-none">—</span>;
                           return (
@@ -3580,15 +3682,15 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                           // Phiếu lương trên điện thoại: mỗi khoản một dòng (tên trái, số phải). Dòng có "›" bấm được — chi tiết từng
                           // ngày / từng khoản mở ngay dưới dòng đó.
                           const t = talliesOf(s.id), lateT = lateTallyOf(s.id), adv = monthRequests(s.id, 'advance'), abs = monthRequests(s.id, 'absent');
-                          const fines = finesOf(s.id), unpriced = fines.filter(x => !(Number(x.v.amount) > 0)).length, advPending = adv.filter(r => r.status === 'pending').length;
+                          const fines = finesOf(s.id), unpriced = fines.filter(x => !(Number(x.v.amount) > 0) && !waivedFine(x.v)).length, advPending = adv.filter(r => r.status === 'pending').length;
                           const tallyValue = (x, cut) => (x.count ? <>{durationText(x.minutes)}{cut ? <div className="slip-cut">−{formatMoney(cut)}</div> : null}</> : '—');
                           return (
                             <div className="slip">
                               <div className="slip-group">Lương</div>
-                              {slipRow(s, { label: hourOnly(c) ? 'Lương 1 giờ' : monthPart(c) ? 'Lương cơ bản' : 'Lương 1 ngày', value: baseText(c) })}
+                              {slipRow(s, { label: hourOnly(c) ? 'Lương 1 giờ' : monthPart(c) ? 'Lương cơ bản' : 'Lương 1 ngày', value: baseText(c), kind: 'base' })}
                               {slipRow(s, { label: hourOnly(c) ? 'Giờ tính lương' : 'Ngày công', sub: c.monthAdjust ? `gồm ${adjustText(c)}` : null,
-                                value: <>{daysText(c)}{c.rule === 'days' && <div className="slip-sub">{formatMoney(c.basePay)}</div>}</> })}
-                              {slipRow(s, { label: 'Tổng giờ làm', value: `${fmtNum(c.totalWorkH)} giờ` })}
+                                value: <>{daysText(c)}{c.rule === 'days' && <div className="slip-sub">{formatMoney(c.basePay)}</div>}</>, kind: 'days' })}
+                              {slipRow(s, { label: 'Tổng giờ làm', value: `${fmtNum(c.totalWorkH)} giờ`, kind: 'hours' })}
                               <div className="slip-group">Giờ giấc</div>
                               {slipRow(s, { label: 'Vào sớm', sub: t.early.count ? `${t.early.count} lần` : null, value: tallyValue(t.early), tone: t.early.count ? '' : 'muted', kind: 'early', has: t.early.count > 0 })}
                               {slipRow(s, { label: 'Vào trễ', sub: lateT.count ? `${lateT.count} lần` : null, value: tallyValue(lateT, c.lateAmt), tone: lateT.count ? 'orange' : 'muted', kind: 'late', has: lateT.count > 0 })}
@@ -3597,7 +3699,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                               {c.pendingH > 0 && slipRow(s, { label: 'Ngoài ca chờ duyệt', value: `${fmtNum(c.pendingH)} giờ`, sub: 'chưa tính tiền', tone: 'amber' })}
                               <div className="slip-group">Cộng / trừ</div>
                               {slipRow(s, { label: 'Tăng ca', sub: c.otHours ? `${fmtNum(c.otHours)} giờ ngoài ca` : null,
-                                value: !c.otAmt && !overtimeOn(s.id) ? 'không tính' : `+${formatMoney(c.otAmt)}`, tone: !c.otAmt && !overtimeOn(s.id) ? 'muted' : 'green' })}
+                                value: !c.otAmt && !overtimeOn(s.id) ? 'không tính' : `+${formatMoney(c.otAmt)}`, tone: !c.otAmt && !overtimeOn(s.id) ? 'muted' : 'green', kind: 'ot' })}
                               {c.bonusAmt > 0 && slipRow(s, { label: 'Thưởng chuyên cần', value: `+${formatMoney(c.bonusAmt)}`, tone: 'green' })}
                               {c.claimAmt > 0 && slipRow(s, { label: 'Hoàn tiền chi hộ', sub: 'cộng vào lương', value: `+${formatMoney(c.claimAmt)}`, tone: 'green', kind: 'claims', has: !!c.claimList?.length })}
                               {c.claimCut > 0 && slipRow(s, { label: 'Tiền thừa chi hộ', sub: 'chưa trả chủ, trừ lương', value: `−${formatMoney(c.claimCut)}`, tone: 'red', kind: 'claimcut', has: !!c.claimList?.length })}
@@ -3618,7 +3720,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                                 const sub = [fines.length && `${fines.length} lỗi`, unpriced && `${unpriced} chưa định tiền`, warned && `${warned} nhắc nhở`].filter(Boolean).join(' · ') || null;
                                 return slipRow(s, { label: 'Vi phạm', sub, value: fines.length ? `−${formatMoney(c.vioAmt)}` : '—', tone: fines.length ? 'red' : 'muted', kind: 'fines', has: fines.length + warned > 0 });
                               })()}
-                              {c.drinkAmt > 0 && slipRow(s, { label: 'Nước uống', sub: `${c.drinkList?.length || 0} lần, nhân viên tự ghi`, value: `−${formatMoney(c.drinkAmt)}`, tone: 'red', kind: 'drinks', has: !!c.drinkList?.length })}
+                              {(c.drinkAmt > 0 || isAdmin) && slipRow(s, { label: 'Nước uống', sub: c.drinkList?.length ? `${c.drinkList.length} lần` : null, value: c.drinkAmt > 0 ? `−${formatMoney(c.drinkAmt)}` : '—', tone: c.drinkAmt > 0 ? 'red' : 'muted', kind: 'drinks', has: !!c.drinkList?.length })}
                               <div className={`slip-total ${c.net < 0 ? 'negative' : ''}`}>
                                 <span>{c.locked ? 'Thực lĩnh (đã chốt)' : running ? 'Thực lĩnh (tạm tính)' : 'Thực lĩnh'}</span>
                                 <strong>{formatMoney(c.net)}</strong>
@@ -3662,14 +3764,14 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                           <React.Fragment key={s.id}>
                             <tr>
                             <td><div style={{fontWeight:700}}>{c.locked ? '🔒 ' : ''}{s.full_name}</div><div style={{fontSize:'0.73rem',color:'#94a3b8'}}>{s.phone}</div></td>
-                            <td>{baseText(c)}</td>
-                            <td>{daysText(c)}{c.rule === 'days' && <div style={{fontSize:'0.72rem',color:'#94a3b8'}}>= {formatMoney(c.basePay)}{c.monthAdjust ? ` (gồm ${adjustText(c)})` : ''}</div>}</td>
-                            <td>{fmtNum(c.totalWorkH)} giờ{c.pendingH > 0 && <div style={{ fontSize: '0.72rem', color: '#b45309' }}>+{fmtNum(c.pendingH)} giờ ngoài ca chờ duyệt</div>}</td>
+                            <td>{cellBtn(s.id, 'base', false, <>{baseText(c) || <span style={{color:'#94a3b8'}}>chưa đặt</span>}</>)}</td>
+                            <td>{cellBtn(s.id, 'days', false, <>{daysText(c)}{c.rule === 'days' && <div style={{fontSize:'0.72rem',color:'#94a3b8'}}>= {formatMoney(c.basePay)}{c.monthAdjust ? ` (gồm ${adjustText(c)})` : ''}</div>}</>)}</td>
+                            <td>{cellBtn(s.id, 'hours', false, <>{fmtNum(c.totalWorkH)} giờ{c.pendingH > 0 && <div style={{ fontSize: '0.72rem', color: '#b45309' }}>+{fmtNum(c.pendingH)} giờ ngoài ca chờ duyệt</div>}</>)}</td>
                             <td>{cellBtn(s.id, 'early', talliesOf(s.id).early.count > 0, tally(talliesOf(s.id).early))}</td>
                             <td>{cellBtn(s.id, 'late', lateTallyOf(s.id).count > 0, tally(lateTallyOf(s.id), c.lateAmt))}</td>
                             <td>{cellBtn(s.id, 'stay', talliesOf(s.id).stayed.count > 0, tally(talliesOf(s.id).stayed))}</td>
                             <td>{cellBtn(s.id, 'leftEarly', talliesOf(s.id).leftEarly.count > 0, tally(talliesOf(s.id).leftEarly, c.earlyAmt))}</td>
-                            <td>{!c.otAmt && !overtimeOn(s.id) ? <span style={{color:'#94a3b8'}}>Không tính</span> : <span style={{color:'#16a34a'}}>+{formatMoney(c.otAmt)}</span>}<div style={{fontSize:'0.72rem',color:'#94a3b8'}}>{fmtNum(c.otHours)} giờ</div></td>
+                            <td>{cellBtn(s.id, 'ot', false, <>{!c.otAmt && !overtimeOn(s.id) ? <span style={{color:'#94a3b8'}}>Không tính</span> : <span style={{color:'#16a34a'}}>+{formatMoney(c.otAmt)}</span>}<div style={{fontSize:'0.72rem',color:'#94a3b8'}}>{fmtNum(c.otHours)} giờ</div></>)}</td>
                             <td>{c.bonusAmt > 0 ? <span style={{color:'#16a34a'}}>+{formatMoney(c.bonusAmt)}</span> : <span style={{color:'#94a3b8'}}>—</span>}
                               {(c.claimAmt > 0 || c.claimCut > 0) && <div style={{ fontSize: '0.72rem', marginTop: 2 }}>{cellBtn(s.id, 'claims', !!c.claimList?.length, <>
                                 {c.claimAmt > 0 && <div style={{ color: '#16a34a' }}>+{formatMoney(c.claimAmt)} chi hộ</div>}
@@ -3689,7 +3791,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                             <td>{c.drinkAmt > 0
                               ? cellBtn(s.id, 'drinks', !!c.drinkList?.length, <><span style={{ color: '#dc2626' }}>−{formatMoney(c.drinkAmt)}</span>
                                 <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>{c.drinkList?.length || 0} lần</div></>)
-                              : <span style={{ color: '#94a3b8' }}>—</span>}</td>
+                              : cellBtn(s.id, 'drinks', false, <span style={{ color: '#94a3b8' }}>—</span>)}</td>
                             <td>
                               <strong style={{color: c.net >= 0 ? '#16a34a' : '#ef4444', fontSize:'0.95rem'}}>{formatMoney(c.net)}</strong>
                               {c.locked && c.liveNet !== c.net && <div style={{ fontSize: '0.72rem', color: '#b45309' }}>nay tính ra {formatMoney(c.liveNet)}</div>}
@@ -4001,7 +4103,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                 {list.length === 0 ? <div className="empty-state">Không có khoản phạt nào trong tháng {selMonth}/{selYear}</div> : (
                   <>
                     {list.some(x => x.m?.self_reported) && <div style={{ fontSize: '0.8rem', color: '#b45309', margin: '0 0 4px' }}>
-                      🙋 {list.filter(x => x.m?.self_reported).length} khoản nhân viên tự ghi{list.some(x => !(Number(x.v.amount) > 0)) ? ` · ${list.filter(x => !(Number(x.v.amount) > 0)).length} khoản chưa định tiền` : ''}.
+                      🙋 {list.filter(x => x.m?.self_reported).length} khoản nhân viên tự ghi{list.some(x => !(Number(x.v.amount) > 0) && !waivedFine(x.v)) ? ` · ${list.filter(x => !(Number(x.v.amount) > 0) && !waivedFine(x.v)).length} khoản chưa định tiền` : ''}.
                     </div>}
                     <div style={{ fontSize: '0.82rem', color: '#475569', margin: '0 0 6px' }}>Tháng {selMonth}/{selYear}: {list.length} khoản phạt, tổng <strong style={{ color: '#dc2626' }}>{formatMoney(total)}</strong></div>
                     <table className="payroll-table">

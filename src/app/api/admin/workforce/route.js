@@ -259,6 +259,7 @@ async function myNotices(db, staffId, light = false) {
     months.length ? db.from('payroll_violations').select('id, amount, reason, month, year, created_at').eq('staff_id', staffId).in('year', [...new Set(months.map(m => m.year))]) : { data: [] },
   ]);
   for (const r of [byId, ofMonths]) if (r.error) throw r.error;
+  const waivedIds = await fineWaivers(db, (byId.data || []).filter(v => !(Number(v.amount) > 0)).map(v => v.id));
   const monthFines = (ofMonths.data || []).filter(v => months.some(m => m.year === Number(v.year) && m.month === Number(v.month)));
   const meta = monthFines.length ? await db.from('payroll_violation_meta').select('violation_id, fine_date, self_reported').in('violation_id', monthFines.map(v => v.id)) : { data: [] };
   if (meta.error) throw meta.error;
@@ -267,7 +268,7 @@ async function myNotices(db, staffId, light = false) {
   const photos = light ? {} : await signPeerPhotos(db, reports);
   const list = buildNotices({
     reports: reports.map(r => ({ ...r, photo: photos[r.photo_path] || null })),
-    violationsById: new Map((byId.data || []).map(v => [v.id, v])),
+    violationsById: new Map((byId.data || []).map(v => [v.id, { ...v, waived: waivedIds.has(v.id) }])),
     closes: closes.data || [],
     finesOfClose: c => monthFines.filter(v => Number(v.year) === Number(c.year) && Number(v.month) === Number(c.month)).map(v => {
       const m = metaOf.get(v.id);
@@ -322,7 +323,9 @@ async function inboxOverview(db) {
         bonuses.push({ staff_id: p.staff_id, name: p.name, year, month, suggested: Number(m.bonusSettings.bonus_amount) || 0 });
       }
     }
-    const zero = m.violations.filter(v => !(Number(v.amount) > 0) && open.has(v.staff_id));
+    const zeroAll = m.violations.filter(v => !(Number(v.amount) > 0) && open.has(v.staff_id));
+    const waived = await fineWaivers(db, zeroAll.map(v => v.id));
+    const zero = zeroAll.filter(v => !waived.has(v.id));
     if (zero.length) {
       const { data: meta, error } = await db.from('payroll_violation_meta').select('*').in('violation_id', zero.map(v => v.id));
       if (error) throw error;
@@ -490,13 +493,14 @@ async function mySalary(db, staffId, settings, reviews, autoClosed = [], ym = nu
     const peerRows = vioIds.length ? await db.from('payroll_peer_reports').select('violation_id').in('violation_id', vioIds) : { data: [] };
     if (peerRows.error && !missingTable(peerRows.error)) console.error('[workforce] my peer fines', peerRows.error);
     const fromPeer = new Set((peerRows.error ? [] : peerRows.data || []).map(r => r.violation_id));
+    const waivedIds = await fineWaivers(db, (violations.data || []).filter(v => !(Number(v.amount) > 0)).map(v => v.id));
     // Danh sách lỗi để tự ghi (lỗi máy tự gợi ý từ chấm công — trễ, quên ra ca — không tự ghi).
     const { data: rules, error: re } = await db.from('payroll_fine_rules').select('id, name, amount, kind, active, sort').order('sort').order('created_at');
     if (re) console.error('[workforce] fine rules', re);
     return { salary, bonus, fineRules: (rules || []).filter(r => r.active && !r.kind).map(({ id, name, amount }) => ({ id, name, amount: Number(amount) || 0 })),
       violations: (violations.data || []).map(v => {
         const m = metaOf.get(v.id);
-        return { id: v.id, amount: v.amount, reason: v.reason, date: m?.fine_date || null, self: !!m?.self_reported, peer: fromPeer.has(v.id), note: m?.note || null, at: v.created_at || null };
+        return { id: v.id, amount: v.amount, reason: v.reason, date: m?.fine_date || null, self: !!m?.self_reported, peer: fromPeer.has(v.id), note: m?.note || null, at: v.created_at || null, waived: waivedIds.has(v.id) };
       }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.at || '').localeCompare(String(a.at || ''))) };
   } catch (error) {
     console.error('[workforce] my salary', error);
@@ -577,6 +581,7 @@ async function payrollMonth(db, year, month) {
   return { closes: closes.data || [], leaveDays: leaveDays.data || [], autoClosed: [...new Set(auto.map(r => r.attendance_id))], claims, drinks, peerFines, peerDismissed,
     reviews: await reviewsFor(db, ids), faceHolds: [...await faceHolds(db, ids)],
     bonuses: bonuses.data || [], bonusSettings, fineRules: fineRules.data || [], fineReviews: fineReviews.data || [], violationMeta: meta.data || [],
+    fineWaivers: [...await fineWaivers(db)],
     hourlyRates, lateRules, ...holidays, payouts: payouts.error ? [] : payouts.data || [], monthOver: monthOver(year, month) };
 }
 
@@ -604,13 +609,24 @@ async function readCycles(db, staffId = null) {
  * Khoản phạt `id` có thuộc tháng lương đã chốt của người bị phạt không. Đã chốt thì không sửa / xoá: bảng lương tháng đó theo số chốt,
  * sửa ở đây sẽ không khớp. → { missing } | { closed: khoản phạt } | {}.
  */
+// Khoản phạt chủ sửa về 0đ = miễn phạt (payroll_fine_waivers), khác khoản 0đ còn chờ chủ định tiền.
+// Bảng chưa tạo (web lên trước migration): chưa có khoản nào được miễn.
+async function fineWaivers(db, ids = null) {
+  if (ids && !ids.length) return new Set();
+  const query = db.from('payroll_fine_waivers').select('violation_id');
+  const { data, error } = await (ids ? query.in('violation_id', ids) : query.limit(5000));
+  if (missingTable(error)) return new Set();
+  if (error) throw error;
+  return new Set((data || []).map(x => x.violation_id));
+}
+
 async function fineLock(db, id) {
   const { data: v, error } = await db.from('payroll_violations').select('id, staff_id, month, year').eq('id', id).maybeSingle();
   if (error) throw error;
   if (!v) return { missing: true };
   const { data: closed, error: ce } = await db.from('payroll_closes').select('staff_id').eq('year', v.year).eq('month', v.month).eq('staff_id', v.staff_id).maybeSingle();
   if (ce) throw ce;
-  return closed ? { closed: v } : {};
+  return closed ? { closed: v } : { staff_id: v.staff_id };
 }
 
 /**
@@ -1390,16 +1406,26 @@ export async function POST(request) {
       if (lock.missing) return fail('Không tìm thấy khoản phạt.', 404);
       if (lock.closed) return fail(`Lương tháng ${lock.closed.month}/${lock.closed.year} của người này đã chốt. Mở chốt người đó trước rồi mới sửa.`, 409);
       const patch = {};
+      // 0đ = miễn phạt: giữ lỗi, không trừ tiền (khác khoản 0đ còn chờ định tiền).
       if ('amount' in body) {
         const amount = money(body.amount);
-        if (!amount) return fail('Số tiền phạt không hợp lệ.');
+        if (amount === null || String(body.amount ?? '').trim() === '') return fail('Số tiền phạt không hợp lệ.');
         patch.amount = amount;
       }
       if ('reason' in body && text(body.reason, 200)) patch.reason = text(body.reason, 200);
       if (!Object.keys(patch).length) return fail('Không có gì để sửa.');
+      if (patch.amount === 0) {
+        const w = await db.from('payroll_fine_waivers').upsert({ violation_id: body.id, staff_id: lock.staff_id || null, waived_by: user.full_name || null, waived_at: isoNow() }, { onConflict: 'violation_id' });
+        if (missingTable(w.error)) return fail('Web đang cập nhật phần miễn phạt, thử lại sau ít phút.', 503);
+        if (w.error) throw w.error;
+      }
       const r = await db.from('payroll_violations').update(patch).eq('id', body.id).select('id');
       if (r.error) throw r.error;
       if (!r.data?.length) return fail('Không tìm thấy khoản phạt.', 404);
+      if (patch.amount > 0) {
+        const w = await db.from('payroll_fine_waivers').delete().eq('violation_id', body.id);
+        if (w.error && !missingTable(w.error)) throw w.error;
+      }
       return NextResponse.json({ ok: true }, { headers });
     }
 
@@ -1793,6 +1819,57 @@ export async function POST(request) {
       return NextResponse.json({ ok: true }, { headers });
     }
 
+    // Chủ quán ghi nước uống cho một người (ngày nào trong tháng cũng được) hoặc sửa một lần đã ghi (uống gì, mấy chai, giá).
+    if (body.action === 'add_drink' || body.action === 'edit_drink') {
+      const adding = body.action === 'add_drink';
+      let drink = null;
+      if (!adding) {
+        if (!UUID.test(body.id || '')) return fail('Thiếu lần ghi nước uống.');
+        const got = await db.from('payroll_staff_drinks').select('*').eq('id', body.id).maybeSingle();
+        if (missingTable(got.error)) return fail(DRINKS_NOT_READY, 503);
+        if (got.error) throw got.error;
+        if (!got.data) return fail('Không tìm thấy lần ghi này.', 404);
+        drink = got.data;
+      } else if (!UUID.test(body.staff_id || '')) return fail('Thiếu nhân viên.');
+      const name = text(body.name, 60) || drink?.name || '', qty = Number(body.qty ?? drink?.qty), price = money(body.unit_price ?? drink?.unit_price);
+      const day = adding ? (DATE.test(body.date || '') ? body.date : today) : String(drink.drink_date).slice(0, 10);
+      if (!name) return fail('Ghi uống gì (vd: Bia Tiger, Coca).');
+      if (!Number.isInteger(qty) || qty < 1 || qty > 100) return fail('Số chai / lon phải từ 1 đến 100.');
+      if (!price || price > 1000000) return fail('Ghi giá 1 chai / lon.');
+      if (day > today) return fail('Chưa tới ngày này.');
+      const staffId = adding ? body.staff_id : drink.staff_id, year = Number(day.slice(0, 4)), month = Number(day.slice(5, 7));
+      const { data: closed, error: ce } = await db.from('payroll_closes').select('staff_id').eq('year', year).eq('month', month).eq('staff_id', staffId).maybeSingle();
+      if (ce) throw ce;
+      if (closed) return fail(`Lương tháng ${month}/${year} của người này đã chốt. Mở chốt người đó trước rồi mới ${adding ? 'ghi thêm' : 'sửa'}.`, 409);
+      const r = adding
+        ? await db.from('payroll_staff_drinks').insert({ staff_id: staffId, drink_date: day, name, qty, unit_price: price, amount: qty * price, year, month,
+          created_by_name: user.full_name || null, created_at: isoNow() }).select('id').single()
+        : await db.from('payroll_staff_drinks').update({ name, qty, unit_price: price, amount: qty * price }).eq('id', drink.id).select('id').single();
+      if (missingTable(r.error)) return fail(DRINKS_NOT_READY, 503);
+      if (r.error) throw r.error;
+      return NextResponse.json({ ok: true, id: r.data.id }, { headers });
+    }
+
+    // Chủ quán ghi ngày nghỉ cho một người (có phép, đã duyệt): từ ngày – đến ngày trong cùng một tháng.
+    if (body.action === 'add_absence') {
+      if (!UUID.test(body.staff_id || '')) return fail('Thiếu nhân viên.');
+      const from = String(body.from_date || ''), to = String(body.to_date || body.from_date || '');
+      const validDay = d => DATE.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+      if (!validDay(from) || !validDay(to) || to < from) return fail('Chọn ngày nghỉ (từ ngày – đến ngày).');
+      if (from.slice(0, 7) !== to.slice(0, 7)) return fail('Nghỉ qua 2 tháng thì ghi 2 lần, mỗi tháng một lần.');
+      const days = Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000) + 1;
+      const r = await db.from('payroll_requests').insert({ staff_id: body.staff_id, request_type: 'absent', reason: text(body.reason) || 'Chủ ghi ngày nghỉ', days,
+        status: 'approved', admin_note: `Ghi bởi ${user.full_name || 'admin'}`, month: Number(from.slice(5, 7)), year: Number(from.slice(0, 4)),
+        created_at: isoNow(), updated_at: isoNow() }).select('id').single();
+      if (r.error) throw r.error;
+      const l = await db.from('payroll_leave_days').insert({ request_id: r.data.id, staff_id: body.staff_id, from_date: from, to_date: to });
+      if (l.error) {
+        await db.from('payroll_requests').delete().eq('id', r.data.id);
+        throw l.error;
+      }
+      return NextResponse.json({ ok: true, id: r.data.id }, { headers });
+    }
+
     // Xoá khoản chi hộ ghi nhầm (cả khoản đã duyệt): bỏ luôn dòng trong Sổ thu chi. Khoản cộng lương của tháng đã chốt thì mở chốt
     // người đó trước; người trả theo kỳ đã nhận khoản này thì lần trả sau tự trừ lại.
     if (body.action === 'delete_claim') {
@@ -1905,6 +1982,8 @@ export async function POST(request) {
         db.from('payroll_violation_meta').delete().eq('violation_id', body.id),
         db.from('payroll_fine_reviews').delete().eq('violation_id', body.id),
       ]);
+      const waiver = await db.from('payroll_fine_waivers').delete().eq('violation_id', body.id);
+      if (waiver.error && !missingTable(waiver.error)) console.error('[workforce] fine cleanup', waiver.error);
       for (const x of cleanup) if (x.error) console.error('[workforce] fine cleanup', x.error);
       return NextResponse.json({ ok: true }, { headers });
     }

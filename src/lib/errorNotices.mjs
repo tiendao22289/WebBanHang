@@ -16,7 +16,8 @@ const day10 = v => (v ? String(v).slice(0, 10) : null);
 /**
  * Thông báo của một lần bị báo lỗi đã xử lý. violation = khoản phạt hiện tại của lần báo đó (chủ có thể sửa tiền / xoá sau);
  * null khi bỏ qua hoặc khoản phạt đã bị xoá.
- * outcome: 'fined' bị phạt có tiền · 'unpriced' ghi lỗi, tiền định sau · 'dropped' chủ đã xoá khoản phạt · 'warn' bỏ qua (nhắc nhở).
+ * outcome: 'fined' bị phạt có tiền · 'unpriced' ghi lỗi, tiền định sau · 'waived' chủ sửa về 0đ (miễn phạt) · 'dropped' chủ đã xoá khoản phạt
+ *   · 'warn' bỏ qua (nhắc nhở).
  */
 export function peerNotice(report, violation = null) {
   const date = day10(report.report_date);
@@ -25,7 +26,7 @@ export function peerNotice(report, violation = null) {
   if (report.status !== 'approved') return { ...base, outcome: 'warn', amount: 0 };
   if (report.violation_id && !violation) return { ...base, outcome: 'dropped', amount: 0 };
   const amount = Math.round(Number(violation ? violation.amount : report.amount) || 0);
-  return { ...base, outcome: amount > 0 ? 'fined' : 'unpriced', amount,
+  return { ...base, outcome: amount > 0 ? 'fined' : violation?.waived ? 'waived' : 'unpriced', amount,
     year: Number(violation?.year) || Number(date?.slice(0, 4)) || null, month: Number(violation?.month) || Number(date?.slice(5, 7)) || null };
 }
 
@@ -33,6 +34,7 @@ export function peerNotice(report, violation = null) {
 export function peerNoticeText(n) {
   if (n.outcome === 'fined') return `Bị phạt ${money(n.amount)} — trừ vào lương tháng ${n.month}/${n.year}`;
   if (n.outcome === 'unpriced') return 'Chủ quán ghi lỗi — số tiền phạt sẽ định sau';
+  if (n.outcome === 'waived') return 'Chủ quán miễn phạt — không trừ tiền';
   if (n.outcome === 'dropped') return 'Chủ quán đã bỏ khoản phạt — không trừ tiền';
   return 'Nhắc nhở — không trừ tiền';
 }

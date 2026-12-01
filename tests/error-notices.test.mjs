@@ -52,6 +52,9 @@ test('each handled report becomes one notice: fined, priced later, fine removed,
   const later = peerNotice({ ...rep, amount: 0 }, { id: 'v1', amount: 0, month: 11, year: 2026 });
   assert.equal(later.outcome, 'unpriced');
   assert.equal(peerNoticeText(later), 'Chủ quán ghi lỗi — số tiền phạt sẽ định sau');
+  const waived = peerNotice({ ...rep, amount: 0 }, { id: 'v1', amount: 0, month: 11, year: 2026, waived: true });
+  assert.deepEqual([waived.outcome, waived.amount], ['waived', 0], 'chủ sửa về 0đ = miễn phạt, không phải chờ định tiền');
+  assert.equal(peerNoticeText(waived), 'Chủ quán miễn phạt — không trừ tiền');
   const dropped = peerNotice(rep, null);
   assert.deepEqual([dropped.outcome, dropped.amount], ['dropped', 0], 'chủ đã xoá khoản phạt');
   assert.equal(peerNoticeText(dropped), 'Chủ quán đã bỏ khoản phạt — không trừ tiền');
