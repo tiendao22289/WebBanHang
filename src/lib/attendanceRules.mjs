@@ -10,6 +10,19 @@ export const NETWORK_WINDOW_MS = 15 * 60 * 1000;
 export const FORGOT_GRACE_MS = 4 * 3600 * 1000;
 export const MIN_TOGGLE_MS = 3 * 60 * 1000;
 export const AUTO_CLOSE_BY = 'Máy tự đóng (quên ra ca)';
+// Người chủ cho "không cần bấm ra ca" (attendance_auto_out): máy chốt ra ca lúc hết ca, không tính là quên ra ca (không gợi ý phạt,
+// không mất thưởng chuyên cần, không báo ⚠).
+export const AUTO_END_BY = 'Máy tự chốt ra ca (không cần bấm)';
+
+/** Mã những người chủ cho không cần bấm ra ca. Bảng chưa tạo (web lên trước migration): chưa có ai. */
+export async function autoOutStaff(db) {
+  const { data, error } = await db.from('attendance_auto_out').select('staff_id, enabled');
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205' || /does not exist|schema cache/i.test(String(error.message || ''))) return new Set();
+    throw error;
+  }
+  return new Set((data || []).filter(r => r.enabled).map(r => r.staff_id));
+}
 
 export const WARNING_TEXT = {
   other_network: 'không dùng wifi quán',
@@ -247,15 +260,19 @@ export async function closeForgottenSessions(db, rules, staffId = null, now = Da
   const { data, error } = await query;
   if (error) throw error;
   let closed = 0;
+  const autoOut = (data || []).length ? await autoOutStaff(db) : new Set();
   for (const s of data || []) {
     const out = forgottenClockOut(s, rules, now);
     if (!out) continue;
     const value = out.toISOString();
     const r = await db.from('attendance_sessions').update({ clock_out: value }).eq('id', s.id).is('clock_out', null);
     if (r.error) throw r.error;
-    // Bảng ca không có cột ghi chú: dấu "quên ra ca" nằm ở nhật ký sửa giờ (changed_by = AUTO_CLOSE_BY).
+    // Bảng ca không có cột ghi chú: dấu "quên ra ca" nằm ở nhật ký sửa giờ (changed_by = AUTO_CLOSE_BY). Người không cần bấm ra ca
+    // ghi AUTO_END_BY: không thành quên ra ca.
+    const auto = autoOut.has(s.staff_id);
     const log = await db.from('attendance_changes').insert({ attendance_id: s.id, staff_id: s.staff_id, field_name: 'clock_out', old_value: '', new_value: value,
-      changed_by: AUTO_CLOSE_BY, changed_at: new Date(now).toISOString(), note: `Quên ra ca — máy tự tính ra ca lúc ${hhmm(value)}` });
+      changed_by: auto ? AUTO_END_BY : AUTO_CLOSE_BY, changed_at: new Date(now).toISOString(),
+      note: auto ? `Không cần bấm ra ca — máy tự chốt ra ca lúc ${hhmm(value)}` : `Quên ra ca — máy tự tính ra ca lúc ${hhmm(value)}` });
     if (log.error) console.error('[attendance] auto close log', log.error);
     closed += 1;
   }

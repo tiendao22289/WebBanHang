@@ -828,13 +828,13 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   }, []);
   // Số lương đã chốt của tháng đang xem, ngày nghỉ của các đơn báo nghỉ, thưởng chuyên cần, danh sách lỗi,
   // gợi ý phạt đã xử lý, ngày / người ghi của khoản phạt.
-  const [payrollMonth, setPayrollMonth] = useState({ closes: [], leaveDays: [], autoClosed: [], bonuses: [], bonusSettings: null, fineRules: [], fineReviews: [], violationMeta: [], fineWaivers: [], dayOverrides: [], hourlyRates: [], lateRules: [], closedRows: [], closedRules: [], holidayPay: [], returns: [], payouts: [], monthOver: false, claims: [], drinks: [], peerFines: [], peerDismissed: [] });
+  const [payrollMonth, setPayrollMonth] = useState({ closes: [], leaveDays: [], autoClosed: [], bonuses: [], bonusSettings: null, fineRules: [], fineReviews: [], violationMeta: [], fineWaivers: [], dayOverrides: [], autoOut: [], hourlyRates: [], lateRules: [], closedRows: [], closedRules: [], holidayPay: [], returns: [], payouts: [], monthOver: false, claims: [], drinks: [], peerFines: [], peerDismissed: [] });
   const fetchPayrollMonth = useCallback(async () => {
     try {
       const r = await fetch(`/api/admin/workforce?payroll=1&year=${selYear}&month=${selMonth}`, { cache: 'no-store' });
       const j = await r.json().catch(() => ({}));
       if (r.ok) setPayrollMonth({ closes: j.closes || [], leaveDays: j.leaveDays || [], autoClosed: j.autoClosed || [], bonuses: j.bonuses || [],
-        bonusSettings: j.bonusSettings || null, fineRules: j.fineRules || [], fineReviews: j.fineReviews || [], violationMeta: j.violationMeta || [], fineWaivers: j.fineWaivers || [], dayOverrides: j.dayOverrides || [], hourlyRates: j.hourlyRates || [], lateRules: j.lateRules || [], closedRows: j.closedRows || [], closedRules: j.closedRules || [], holidayPay: j.holidayPay || [], returns: j.returns || [], payouts: j.payouts || [], monthOver: !!j.monthOver, reviews: j.reviews || [], faceHolds: j.faceHolds || [], claims: j.claims || [], drinks: j.drinks || [], peerFines: j.peerFines || [], peerDismissed: j.peerDismissed || [] });
+        bonusSettings: j.bonusSettings || null, fineRules: j.fineRules || [], fineReviews: j.fineReviews || [], violationMeta: j.violationMeta || [], fineWaivers: j.fineWaivers || [], dayOverrides: j.dayOverrides || [], autoOut: j.autoOut || [], hourlyRates: j.hourlyRates || [], lateRules: j.lateRules || [], closedRows: j.closedRows || [], closedRules: j.closedRules || [], holidayPay: j.holidayPay || [], returns: j.returns || [], payouts: j.payouts || [], monthOver: !!j.monthOver, reviews: j.reviews || [], faceHolds: j.faceHolds || [], claims: j.claims || [], drinks: j.drinks || [], peerFines: j.peerFines || [], peerDismissed: j.peerDismissed || [] });
     } catch { /* bảng lương vẫn tính được, chỉ thiếu số đã chốt */ }
   }, [selMonth, selYear]);
   // So khuôn mặt ở máy quầy (app): cài đặt, ai có mặt mẫu, ca sai mặt 3 lần chờ duyệt.
@@ -2416,6 +2416,13 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
         {pay.current ? ` từ ${ddmm(String(pay.current.valid_from))}` : ''}{ot ? ` · tăng ca ${formatMoney(Number(cfg ? (cfg.overtime_rate ?? 25000) : 25000))}/giờ` : ' · không tăng ca'}
         {pay.current && tinyWage(pay.current.hourly_rate) && <strong style={{ color: '#dc2626' }}> · ⚠ số rất nhỏ, có thể gõ thiếu số 0</strong>}
       </div>
+      <SetRow label="Ra ca" stack hint="Bật: người này không cần bấm ra ca — máy tự chốt ra ca đúng giờ hết ca của ngày đó (sau khi quán đóng cửa vài giờ), không tính là quên ra ca, không gợi ý phạt. Có bấm ra ca thì vẫn lấy giờ bấm. Giờ ở lại sau ca không tự có: muốn tính thì sửa ở Bảng lương.">
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 600, cursor: 'pointer' }}>
+          <input type="checkbox" checked={(payrollMonth.autoOut || []).includes(s.id)} style={{ width: 20, height: 20 }}
+            onChange={e => editAction('save_auto_out', { staff_id: s.id, enabled: e.target.checked })} />
+          {(payrollMonth.autoOut || []).includes(s.id) ? '✅ Không cần bấm ra ca — máy tự chốt theo ngày' : 'Phải bấm ra ca (như cũ)'}
+        </label>
+      </SetRow>
       <SetRow label="Ngày quán nghỉ" stack hint="Ngày cả quán đóng cửa (đặt ở Cài chung cả quán). Người được nhận lương ngày đó có đủ 1 ngày công. Mặc định: lương tháng có, theo ngày / theo giờ không.">
         {holidayEditor(s.id)}
       </SetRow>

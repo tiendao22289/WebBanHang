@@ -807,6 +807,21 @@ test('the owner adds and edits drinks and records days off for a person; staff c
   assert.deepEqual(plain(state.payroll_leave_days.map(l => [l.request_id, l.from_date, l.to_date])), [[req.id, '2026-11-03', '2026-11-04']]);
 });
 
+test('the owner turns "no need to clock out" on and off per person; staff cannot', async () => {
+  const state = shop({ attendance_auto_out: [] });
+  const admin = load(state, ADMIN);
+  assert.equal((await post(load(state, STAFF), { action: 'save_auto_out', staff_id: STAFF.id, enabled: true })).status, 403);
+  assert.equal((await post(admin, { action: 'save_auto_out', staff_id: 'x', enabled: true })).status, 400);
+  assert.equal((await post(admin, { action: 'save_auto_out', staff_id: STAFF.id, enabled: true })).status, 200);
+  assert.deepEqual(plain(state.attendance_auto_out.map(r => [r.staff_id, r.enabled, r.set_by])), [[STAFF.id, true, 'Chủ quán']]);
+  const month = plain(await admin.GET({ url: 'http://x/api/admin/workforce?payroll=1&year=2026&month=11' })).body;
+  assert.deepEqual(month.autoOut, [STAFF.id]);
+  assert.equal((await post(admin, { action: 'save_auto_out', staff_id: STAFF.id, enabled: false })).status, 200);
+  assert.equal(state.attendance_auto_out.length, 0);
+  state.__noTable = ['attendance_auto_out'];
+  assert.equal((await post(admin, { action: 'save_auto_out', staff_id: STAFF.id, enabled: true })).status, 503, 'before the migration');
+});
+
 test('the owner types the paid hours and overtime of one day; leaving both empty goes back to the scans', async () => {
   const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
   const state = shop({ payroll_day_overrides: [], payroll_closes: [] });
