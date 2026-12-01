@@ -1106,6 +1106,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   }, [activeTab, attDayFilter]);
 
   // Attendance edit state
+  const [cutEdit, setCutEdit] = useState(null); // 'cut:staffId:ngày:late|early' — đang gõ tiền trừ trễ / về sớm của một ngày
   const [fixDay, setFixDay] = useState(null); // 'staffId:ngày' — đang ghi ngày có đi làm mà không quét được
   const [editingDay, setEditingDay] = useState(null); // { staffId, day } — đang gõ giờ tính lương của một ngày
   const [editingAtt, setEditingAtt] = useState(null); // { id, staff_id, date, clock_in, clock_out, work_hours, overtime_hours, note }
@@ -2122,6 +2123,32 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
         </div>
       );
     };
+    // Trễ / về sớm của một ngày: số tiền bị trừ + nút ✏️ Sửa tiền (gõ số tiền trừ của riêng ngày này), Không trừ, ↺ Theo luật.
+    const cutLine = (wd, d, kind, label) => {
+      const now = kind === 'late' ? d?.lateCut || 0 : d?.earlyCut || 0, ruleAmt = kind === 'late' ? d?.ruleLateCut : d?.ruleEarlyCut;
+      const typed = kind === 'late' ? d?.override?.lateCut ?? null : d?.override?.earlyCut ?? null;
+      const key = `cut:${s.id}:${wd}:${kind}`, editing = cutEdit === key;
+      const save = amount => editAction('set_day_cut', { staff_id: s.id, day: wd, kind, amount }, null, key).then(ok => { if (ok) setCutEdit(null); });
+      return (
+        <div style={{ color: '#c2410c', marginBottom: 3 }}>{label}
+          {now > 0 ? <strong style={{ color: '#dc2626' }}> −{formatMoney(now)}</strong>
+            : d ? <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}> {typed === 0 ? '(chủ cho không trừ)' : d.halfDay ? '(nghỉ nửa buổi, không trừ)' : '(không trừ)'}</span> : null}
+          {typed !== null && small(`✍️ Chủ đặt · theo luật: ${ruleAmt ? `−${formatMoney(ruleAmt)}` : 'không trừ'}`, '#7c3aed')}
+          {d && !d.closed && (editing
+            ? <div style={{ display: 'flex', gap: 4, alignItems: 'center', flexWrap: 'wrap', marginTop: 3 }}>
+                <span style={{ fontSize: '0.72rem', color: '#475569' }}>Trừ</span>
+                {moneyIn(key, String(now), 'Số tiền trừ')}
+                {mini('💾 Lưu', () => save(Number(draftOf(key, String(now))) || 0), 'green')}
+                {mini('Huỷ', () => setCutEdit(null))}
+              </div>
+            : <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 }}>
+                {mini('✏️ Sửa tiền', () => setCutEdit(key))}
+                {now > 0 && mini('Không trừ', () => save(0), 'green')}
+                {typed !== null && mini('↺ Theo luật', () => save(null))}
+              </div>)}
+        </div>
+      );
+    };
     const dayRow = wd => {
       if (offOf.has(wd) && !byWorkDay.has(wd) && !dailyOf.has(wd)) return offRow(wd);
       const d = dailyOf.get(wd), list = [...(byWorkDay.get(wd) || [])].sort((x, y) => String(x.clock_in).localeCompare(String(y.clock_in)));
@@ -2177,16 +2204,8 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
               ))}
             </td>
             <td style={cell}>
-              {f.late > 0 && (
-                <div style={{ color: '#c2410c' }}>Trễ {durationText(f.late)}
-                  {d?.lateCut > 0 ? <strong style={{ color: '#dc2626' }}> −{formatMoney(d.lateCut)}</strong> : d ? <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}> {d.halfDay ? '(nghỉ nửa buổi, không trừ)' : '(không trừ)'}</span> : null}
-                </div>
-              )}
-              {f.leftEarly > 0 && (
-                <div style={{ color: '#c2410c' }}>Về sớm {durationText(f.leftEarly)}
-                  {d?.earlyCut > 0 ? <strong style={{ color: '#dc2626' }}> −{formatMoney(d.earlyCut)}</strong> : d ? <span style={{ color: '#94a3b8', fontSize: '0.72rem' }}> {d.halfDay ? '(nghỉ nửa buổi, không trừ)' : '(không trừ)'}</span> : null}
-                </div>
-              )}
+              {f.late > 0 && cutLine(wd, d, 'late', `Trễ ${durationText(f.late)}`)}
+              {f.leftEarly > 0 && cutLine(wd, d, 'early', `Về sớm ${durationText(f.leftEarly)}`)}
               {f.early > 0 && <div>Vào sớm {durationText(f.early)}</div>}
               {f.stay > 0 && <div>Ra dư {durationText(f.stay)}</div>}
               {!f.late && !f.leftEarly && !f.early && !f.stay && (d?.holiday || !list.length ? none : <span style={{ color: '#16a34a' }}>Đúng giờ</span>)}

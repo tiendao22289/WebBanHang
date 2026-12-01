@@ -417,9 +417,10 @@ async function main() {
   // Giờ từng ngày chủ gõ (payroll_day_overrides.sql): giờ trong ca / phút tăng ca thay giờ quét khi tính lương.
   await query(fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', 'payroll_day_overrides.sql'), 'utf8'));
   const [dayOv] = await query(`SELECT to_regclass('public.payroll_day_overrides') IS NOT NULL AS table_ok,
-    NOT has_table_privilege('anon', 'public.payroll_day_overrides', 'SELECT') AS anon_blocked`);
+    NOT has_table_privilege('anon', 'public.payroll_day_overrides', 'SELECT') AS anon_blocked,
+    (SELECT count(*) = 2 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'payroll_day_overrides' AND column_name IN ('late_cut', 'early_cut')) AS cut_cols`);
   console.log(JSON.stringify(dayOv));
-  if (!dayOv.table_ok || !dayOv.anon_blocked) throw new Error('Chưa cài được phần sửa giờ từng ngày.');
+  if (!dayOv.table_ok || !dayOv.anon_blocked || !dayOv.cut_cols) throw new Error('Chưa cài được phần sửa giờ từng ngày.');
 
   // Không cần bấm ra ca (attendance_auto_out.sql): máy tự chốt ra ca theo ngày cho người chủ bật.
   await query(fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', 'attendance_auto_out.sql'), 'utf8'));

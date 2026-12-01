@@ -848,6 +848,16 @@ async function checkinOverview(db) {
     departures: departures.data || [], tapStaff: tap.error ? [] : tap.data || [], now: isoNow(), clock: clockStatus() };
 }
 
+// Dòng sửa của một ngày không còn gì (giờ, tăng ca, tiền trừ đều theo máy) thì xoá luôn.
+async function dropEmptyDayOverride(db, staffId, day) {
+  const { data, error } = await db.from('payroll_day_overrides').select('*').eq('staff_id', staffId).eq('day', day).maybeSingle();
+  if (error || !data) return;
+  if ([data.in_shift_min, data.extra_min, data.late_cut, data.early_cut].every(v => v === null || v === undefined)) {
+    const r = await db.from('payroll_day_overrides').delete().eq('staff_id', staffId).eq('day', day);
+    if (r.error) console.error('[workforce] drop day override', r.error);
+  }
+}
+
 /** Ngày 1 tháng trước của ngày YYYY-MM-DD. */
 const prevMonthStart = day => { const y = Number(day.slice(0, 4)), m = Number(day.slice(5, 7)); return m === 1 ? `${y - 1}-12-01` : `${y}-${String(m - 1).padStart(2, '0')}-01`; };
 
@@ -1882,12 +1892,34 @@ export async function POST(request) {
       const { data: closed, error: ce } = await db.from('payroll_closes').select('staff_id').eq('year', year).eq('month', month).eq('staff_id', body.staff_id).maybeSingle();
       if (ce) throw ce;
       if (closed) return fail(`Lương tháng ${month}/${year} của người này đã chốt. Mở chốt người đó trước rồi mới sửa.`, 409);
-      const r = inShift === null && extra === null
-        ? await db.from('payroll_day_overrides').delete().eq('staff_id', body.staff_id).eq('day', day)
-        : await db.from('payroll_day_overrides').upsert({ staff_id: body.staff_id, day, in_shift_min: inShift, extra_min: extra, note: text(body.note, 200) || null,
-          set_by: user.full_name || null, set_at: isoNow() }, { onConflict: 'staff_id,day' });
+      // Chỉ ghi giờ trong ca / tăng ca: tiền trừ trễ / về sớm chủ đặt riêng của ngày đó giữ nguyên (upsert chỉ đụng các cột gửi lên).
+      const r = await db.from('payroll_day_overrides').upsert({ staff_id: body.staff_id, day, in_shift_min: inShift, extra_min: extra, note: text(body.note, 200) || null,
+        set_by: user.full_name || null, set_at: isoNow() }, { onConflict: 'staff_id,day' });
       if (missingTable(r.error)) return fail('Web đang cập nhật phần sửa giờ từng ngày, thử lại sau ít phút.', 503);
       if (r.error) throw r.error;
+      await dropEmptyDayOverride(db, body.staff_id, day);
+      return NextResponse.json({ ok: true }, { headers });
+    }
+
+    // Tiền trừ đi trễ / về sớm của một ngày (Bảng lương → từng ngày → So với ca): amount = số tiền trừ (0 = không trừ),
+    // null / '' = theo luật đi trễ / về sớm như cũ.
+    if (body.action === 'set_day_cut') {
+      if (!UUID.test(body.staff_id || '')) return fail('Thiếu nhân viên.');
+      const day = String(body.day || '');
+      if (!DATE.test(day) || new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) !== day) return fail('Thiếu ngày.');
+      if (day > today) return fail('Chưa tới ngày này.');
+      if (body.kind !== 'late' && body.kind !== 'early') return fail('Chọn trễ hoặc về sớm.');
+      const amount = body.amount === null || body.amount === undefined || body.amount === '' ? null : Number(body.amount);
+      if (amount !== null && (!Number.isInteger(amount) || amount < 0 || amount > 100000000)) return fail('Số tiền trừ không hợp lệ.');
+      const year = Number(day.slice(0, 4)), month = Number(day.slice(5, 7));
+      const { data: closed, error: ce } = await db.from('payroll_closes').select('staff_id').eq('year', year).eq('month', month).eq('staff_id', body.staff_id).maybeSingle();
+      if (ce) throw ce;
+      if (closed) return fail(`Lương tháng ${month}/${year} của người này đã chốt. Mở chốt người đó trước rồi mới sửa.`, 409);
+      const col = body.kind === 'late' ? 'late_cut' : 'early_cut';
+      const r = await db.from('payroll_day_overrides').upsert({ staff_id: body.staff_id, day, [col]: amount, set_by: user.full_name || null, set_at: isoNow() }, { onConflict: 'staff_id,day' });
+      if (missingTable(r.error) || /late_cut|early_cut/.test(r.error?.message || '')) return fail('Web đang cập nhật phần sửa tiền trừ từng ngày, thử lại sau ít phút.', 503);
+      if (r.error) throw r.error;
+      await dropEmptyDayOverride(db, body.staff_id, day);
       return NextResponse.json({ ok: true }, { headers });
     }
 

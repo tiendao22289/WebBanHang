@@ -191,8 +191,9 @@ export function dayOverrideMap(rows, staffId) {
     if (staffId && r.staff_id !== staffId) continue;
     const day = String(r.day || '').slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
-    const o = { inShiftMin: min(r.in_shift_min), extraMin: min(r.extra_min), note: r.note || null };
-    if (o.inShiftMin !== null || o.extraMin !== null) out.set(day, o);
+    const money = v => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
+    const o = { inShiftMin: min(r.in_shift_min), extraMin: min(r.extra_min), lateCut: money(r.late_cut), earlyCut: money(r.early_cut), note: r.note || null };
+    if (o.inShiftMin !== null || o.extraMin !== null || o.lateCut !== null || o.earlyCut !== null) out.set(day, o);
   }
   return out;
 }
@@ -278,7 +279,6 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
         const minutes = ovIn !== null ? ovIn : Math.max(Math.ceil(inShiftMs / 60000), holidayFull ? Math.round((w.end - w.start) / 60000) : 0), earned = minutes / 60 * rate;
         lateFixed = fixedOf(earned);
         earlyCut = earlyFixedOf(earned - lateFixed);
-        if (earlyCut > 0) earlyList.push({ day, minutes: flags.leftEarly, amount: earlyCut });
         pay = earned - lateFixed - earlyCut;
         hourMin += minutes;
         hourPay += earned;
@@ -316,8 +316,20 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
           pay = oneDay / 2;
           if (lateHit) lateFree.push(day);
         }
-        if (earlyCut > 0) earlyList.push({ day, minutes: flags.leftEarly, amount: earlyCut });
       }
+      // Chủ tự đặt tiền trừ trễ / về sớm của ngày này (0 = không trừ): thay số máy tính, không trừ quá tiền của ngày.
+      const ovLate = ov?.lateCut ?? null, ovEarly = ov?.earlyCut ?? null;
+      const ruleLate = lateCut + lateFixed, ruleEarly = earlyCut;
+      if (ovLate !== null && rawLate > 0 && !closedDay) {
+        const v = Math.min(ovLate, Math.max(0, Math.floor(pay + ruleLate)));
+        pay += ruleLate - v; lateCut = v; lateFixed = 0;
+        if (v === 0 && !lateFree.includes(day)) lateFree.push(day);
+      }
+      if (ovEarly !== null && flags.leftEarly > 0 && !closedDay) {
+        const v = Math.min(ovEarly, Math.max(0, Math.floor(pay + ruleEarly)));
+        pay += ruleEarly - v; earlyCut = v;
+      }
+      if (earlyCut > 0) earlyList.push({ day, minutes: flags.leftEarly, amount: earlyCut });
       // Tiền trừ vì đi trễ của ngày: phần theo phút + tiền cố định mỗi lần trễ.
       if (lateCut + lateFixed > 0) lateList.push({ day, minutes: rawLate, amount: lateCut + lateFixed, perMinute: lateCut, fixed: lateFixed });
       lateCut += lateFixed;
@@ -337,6 +349,8 @@ export function computeSalary({ year, month, staffId, sessions = [], config = nu
         // Để hiện phép tính từng ngày: giờ theo máy quét, lương 1 giờ / giá tăng ca, và phần chủ đã gõ (nếu có).
         realInShiftMin: Math.round(realInShiftMs / 60000), realExtraMin: Math.round(realOtMs / 60000), hourRate: rate || 0, otRate,
         ...(ov ? { override: ov } : {}),
+        // Ngày có trễ / về sớm: tiền trừ theo luật (trước khi chủ tự đặt) để Bảng lương hiện và cho sửa / không trừ.
+        ...((rawLate > 0 || flags.leftEarly > 0) && !closedDay ? { ruleLateCut: ruleLate, ruleEarlyCut: ruleEarly, rawLate } : {}),
         pendingMin: Math.round(dayPendingMs / 60000), lateCut, earlyCut, pay: byDay[day] || 0 });
       pendingMs += dayPendingMs;
       totalWorkH += (inShiftMs + dayOtMs) / HOUR;
