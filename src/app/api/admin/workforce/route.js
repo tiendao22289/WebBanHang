@@ -487,6 +487,8 @@ async function mySalary(db, staffId, settings, reviews, autoClosed = [], ym = nu
     delete salary.name;
     // Thưởng chuyên cần (khi chủ có dùng): tới hôm nay đã trễ / quên ra ca chưa (hôm quán nghỉ không tính). Không đưa mức thưởng gợi ý.
     const t = monthTallies({ sessions: mine, rules: settings, key: monthKey(year, month), autoClosed, closedDays });
+    // Cho 📋 Tổng kết lương: số lần vào trễ (kể cả lần không bị trừ tiền) và từng ca máy tự đóng vì quên ra ca.
+    salary.marks = { lateCount: t.late.count, forgot: t.forgotten.map(f => ({ day: f.day, clock_out: f.clock_out })) };
     const bonus = payroll.bonus_amount > 0 && usesDayPay(year, month) ? { late: t.late.count, forgot: t.forgot, minDays: payroll.bonus_min_days, units: live.workUnits, approved: bonuses.data?.[0]?.amount || null } : null;
     const metaOf = new Map((meta.data || []).map(m => [m.violation_id, m]));
     // Khoản phạt từ lần bị đồng nghiệp báo (chủ đã duyệt): phiếu lương ghi "🚩 bị báo" (không có tên người báo).

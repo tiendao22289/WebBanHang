@@ -375,10 +375,12 @@ test('staff see only their own salary for this month, or the closed numbers once
   assert.equal(me.salary.net, me.salary.basePay + me.salary.otAmt - 100000 - 20000 - me.salary.absAmt);
   assert.deepEqual(me.violations.map(({ amount, reason, date, self }) => ({ amount, reason, date, self })), [{ amount: 20000, reason: 'đi trễ', date: null, self: false }], 'only their own fines');
   assert.equal(me.bonus, null, 'no attendance bonus line while the owner does not use it');
+  assert.deepEqual(me.salary.marks, { lateCount: 0, forgot: [] }, 'pay summary marks: late count + forgotten clock-outs');
 
   state.payroll_closes.push({ year, month, staff_id: STAFF.id, snapshot: { name: 'Phát', net: 123456, rule: 'days' }, closed_at: '2026-11-30T12:00:00Z' });
   const closed = plain(await load(state, STAFF).GET({ url: 'http://x/api/admin/workforce?me=1' })).body.salary;
   assert.deepEqual([closed.locked, closed.net, closed.name], [true, 123456, undefined]);
+  assert.deepEqual(closed.marks, { lateCount: 0, forgot: [] }, 'a closed month still carries the marks');
 });
 
 test('staff look back at an earlier month: their own pay, fines and shifts, closed numbers when closed', async () => {
