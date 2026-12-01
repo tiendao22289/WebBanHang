@@ -846,6 +846,9 @@ async function checkinOverview(db) {
     departures: departures.data || [], tapStaff: tap.error ? [] : tap.data || [], now: isoNow(), clock: clockStatus() };
 }
 
+/** Ngày 1 tháng trước của ngày YYYY-MM-DD. */
+const prevMonthStart = day => { const y = Number(day.slice(0, 4)), m = Number(day.slice(5, 7)); return m === 1 ? `${y - 1}-12-01` : `${y}-${String(m - 1).padStart(2, '0')}-01`; };
+
 export async function GET(request) {
   try {
     await refreshClock();
@@ -1481,7 +1484,15 @@ export async function POST(request) {
       if (!UUID.test(body.staff_id || '')) return fail('Thiếu nhân viên.');
       if (!body.clear && (!validTime(body.start_time) || !validTime(body.end_time) || body.start_time === body.end_time)) return fail('Giờ vào ca và hết ca dạng 14:00, và phải khác nhau.');
       const from = body.valid_from === undefined || body.valid_from === null || body.valid_from === '' ? today : String(body.valid_from);
-      if (!DATE.test(from) || from < `${today.slice(0, 7)}-01` || from > today) return fail('Ngày áp dụng từ ngày 1 tháng này đến hôm nay.');
+      // Lùi được tới ngày 1 tháng trước (vd đổi ca từ cuối tháng trước), nếu lương tháng đó của người này chưa chốt.
+      const prevStart = prevMonthStart(today);
+      if (!DATE.test(from) || from < prevStart || from > today) return fail('Ngày áp dụng từ ngày 1 tháng trước đến hôm nay.');
+      if (from < `${today.slice(0, 7)}-01`) {
+        const y = Number(from.slice(0, 4)), m = Number(from.slice(5, 7));
+        const { data: closed, error: ce } = await db.from('payroll_closes').select('staff_id').eq('year', y).eq('month', m).eq('staff_id', body.staff_id).maybeSingle();
+        if (ce) throw ce;
+        if (closed) return fail(`Lương tháng ${m}/${y} của người này đã chốt. Mở chốt người đó trước rồi mới đổi ca từ ngày ${from.slice(8, 10)}/${from.slice(5, 7)}.`, 409);
+      }
       const row = { staff_id: body.staff_id, valid_from: from, start_time: body.clear ? null : body.start_time, end_time: body.clear ? null : body.end_time, updated_at: isoNow() };
       const { data: old, error } = await db.from('staff_shifts').select('staff_id').eq('staff_id', body.staff_id).eq('valid_from', from).maybeSingle();
       if (error) throw error;
