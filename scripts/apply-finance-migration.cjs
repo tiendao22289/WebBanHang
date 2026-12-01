@@ -407,6 +407,13 @@ async function main() {
   }
   if (!carts.realtime) console.log('Chưa bật realtime cho giỏ khách — trang Bàn vẫn tự hỏi lại mỗi 30 giây.');
 
+  // Miễn phạt (payroll_fine_waivers.sql): khoản phạt chủ sửa về 0đ, khác khoản 0đ chưa định tiền.
+  await query(fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', 'payroll_fine_waivers.sql'), 'utf8'));
+  const [waivers] = await query(`SELECT to_regclass('public.payroll_fine_waivers') IS NOT NULL AS table_ok,
+    NOT has_table_privilege('anon', 'public.payroll_fine_waivers', 'SELECT') AS anon_blocked`);
+  console.log(JSON.stringify(waivers));
+  if (!waivers.table_ok || !waivers.anon_blocked) throw new Error('Chưa cài được phần miễn phạt.');
+
   // Băm mã PIN còn lưu chữ thường (web đang chạy ở 127.0.0.1:3000 làm việc này).
   const crypto = require('node:crypto');
   const serverKey = crypto.createHmac('sha256', key).update('staff-maintenance').digest('hex');

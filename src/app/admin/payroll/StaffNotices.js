@@ -13,7 +13,7 @@ const ddmm = d => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}` : '');
 const weekday = d => ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][new Date(`${d}T00:00:00Z`).getUTCDay()];
 const dayText = d => (d ? `${weekday(d)} ${ddmm(d)}` : '');
 const whenText = iso => { const d = new Date(Date.parse(iso) + 7 * 3600000).toISOString(); return `${d.slice(11, 16)} ${d.slice(8, 10)}/${d.slice(5, 7)}`; };
-const TONE = { fined: 'bad', unpriced: 'amber', dropped: 'muted', warn: 'warn' };
+const TONE = { fined: 'bad', unpriced: 'amber', waived: 'muted', dropped: 'muted', warn: 'warn' };
 
 export default function StaffNotices() {
   const [data, setData] = useState(null); // { ready, unseen, list }

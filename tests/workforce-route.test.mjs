@@ -754,6 +754,59 @@ test('from the pay slip the owner adds a forgotten shift, deletes a mis-scan, re
   assert.equal((await post(admin, { action: 'edit_violation', id: S('f9'), amount: 1000 })).status, 404);
 });
 
+test('the owner can set a fine to 0đ (waived: kept, not deducted, not waiting for a price) and back', async () => {
+  const now = new Date(Date.now() + 7 * 3600000), year = now.getUTCFullYear(), month = now.getUTCMonth() + 1;
+  const F = '00000000-0000-4000-8000-0000000000f1', G = '00000000-0000-4000-8000-0000000000f2';
+  const state = shop({ payroll_config: [{ staff_id: STAFF.id, base_salary: 5200000 }],
+    payroll_violations: [{ id: F, staff_id: STAFF.id, amount: 50000, reason: 'quên đồ', month, year }, { id: G, staff_id: STAFF.id, amount: 0, reason: 'lỗi khác', month, year }],
+    payroll_closes: [], payroll_fine_waivers: [] });
+  const admin = load(state, ADMIN);
+  assert.equal((await post(admin, { action: 'edit_violation', id: F, amount: '' })).status, 400, 'an empty amount is not 0');
+  assert.equal((await post(admin, { action: 'edit_violation', id: F, amount: '0' })).status, 200);
+  assert.deepEqual([state.payroll_violations[0].amount, state.payroll_fine_waivers.map(w => w.violation_id)], [0, [F]]);
+  const pending = plain(await admin.GET({ url: 'http://x/api/admin/workforce?inbox=1' })).body;
+  assert.deepEqual((pending.unpriced || []).map(u => u.id), [G], 'a waived fine is not waiting for a price');
+  const me = plain(await load(state, STAFF).GET({ url: 'http://x/api/admin/workforce?me=1' })).body;
+  assert.deepEqual(me.violations.map(v => [v.reason, v.waived]).sort(), [['lỗi khác', false], ['quên đồ', true]]);
+  assert.equal(me.salary.vioAmt, 0);
+  const month1 = plain(await admin.GET({ url: `http://x/api/admin/workforce?payroll=1&year=${year}&month=${month}` })).body;
+  assert.deepEqual(month1.fineWaivers, [F]);
+  assert.equal((await post(admin, { action: 'edit_violation', id: F, amount: '20.000' })).status, 200);
+  assert.deepEqual([state.payroll_violations[0].amount, state.payroll_fine_waivers.length], [20000, 0], 'a price again ends the waiver');
+  assert.equal((await post(admin, { action: 'edit_violation', id: F, amount: 0 })).status, 200);
+  assert.equal((await post(admin, { action: 'delete_violation', id: F })).status, 200);
+  assert.equal(state.payroll_fine_waivers.length, 0, 'deleting the fine drops the waiver');
+  state.__noTable = ['payroll_fine_waivers'];
+  assert.equal((await post(admin, { action: 'edit_violation', id: G, amount: 0 })).status, 503, 'before the migration 0đ cannot be saved as waived');
+  assert.equal((await post(admin, { action: 'edit_violation', id: G, amount: 10000 })).status, 200, 'pricing still works before the migration');
+});
+
+test('the owner adds and edits drinks and records days off for a person; staff cannot', async () => {
+  const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+  const state = shop({ payroll_staff_drinks: [], payroll_closes: [], payroll_requests: [], payroll_leave_days: [] });
+  const admin = load(state, ADMIN);
+  assert.equal((await post(load(state, STAFF), { action: 'add_drink', staff_id: STAFF.id, name: 'Bia', qty: 1, unit_price: 20000 })).status, 403);
+  const added = await post(admin, { action: 'add_drink', staff_id: STAFF.id, date: today, name: 'Bia Tiger', qty: 2, unit_price: '20.000' });
+  assert.equal(added.status, 200);
+  const d = state.payroll_staff_drinks[0];
+  assert.deepEqual([d.staff_id, d.qty, d.unit_price, d.amount, d.created_by_name], [STAFF.id, 2, 20000, 40000, 'Chủ quán']);
+  assert.equal((await post(admin, { action: 'edit_drink', id: d.id, qty: 3, unit_price: '15.000', name: 'Coca' })).status, 200);
+  assert.deepEqual([d.name, d.qty, d.unit_price, d.amount], ['Coca', 3, 15000, 45000]);
+  assert.equal((await post(admin, { action: 'edit_drink', id: d.id, qty: 0 })).status, 400);
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86400000).toISOString().slice(0, 10);
+  assert.equal((await post(admin, { action: 'add_drink', staff_id: STAFF.id, date: tomorrow, name: 'Bia', qty: 1, unit_price: 20000 })).status, 400, 'not a future day');
+  state.payroll_closes.push({ year: Number(today.slice(0, 4)), month: Number(today.slice(5, 7)), staff_id: STAFF.id, snapshot: {} });
+  assert.equal((await post(admin, { action: 'edit_drink', id: d.id, qty: 1 })).status, 409, 'closed month');
+
+  assert.equal((await post(load(state, STAFF), { action: 'add_absence', staff_id: STAFF.id, from_date: '2026-11-03' })).status, 403);
+  assert.equal((await post(admin, { action: 'add_absence', staff_id: STAFF.id, from_date: '2026-11-30', to_date: '2026-12-01' })).status, 400, 'one month at a time');
+  const off = await post(admin, { action: 'add_absence', staff_id: STAFF.id, from_date: '2026-11-03', to_date: '2026-11-04', reason: 'ốm' });
+  assert.equal(off.status, 200);
+  const req = state.payroll_requests.find(r => r.id === off.body.id);
+  assert.deepEqual([req.request_type, req.status, req.days, req.month, req.year, req.reason], ['absent', 'approved', 2, 11, 2026, 'ốm']);
+  assert.deepEqual(plain(state.payroll_leave_days.map(l => [l.request_id, l.from_date, l.to_date])), [[req.id, '2026-11-03', '2026-11-04']]);
+});
+
 test('the owner sets the shop late rule and a rule per person from today; staff cannot', async () => {
   const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
   const state = shop({ payroll_late_rules: [{ scope: 'shop', valid_from: '2026-11-04', allowed_minutes: 10, per_minute: true, fixed_amount: 50000, use_shop: false }] });
