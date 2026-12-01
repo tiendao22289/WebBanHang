@@ -640,6 +640,9 @@ export default function PayrollPage({ staffSection = null } = {}) {
   };
   const [myMonth,    setMyMonth]    = useState({ y: now.getFullYear(), m: now.getMonth() + 1 }); // tháng của lịch sử chấm công
   const [myBonus,    setMyBonus]    = useState(null); // thưởng chuyên cần: đã trễ / quên ra ca chưa (khi chủ có dùng)
+  // Nhân viên xem lại tháng cũ: { year, month, salary, violations, sessions } do máy chủ trả; null = tháng này.
+  const [pastPay,    setPastPay]    = useState(null);
+  const [pastBusy,   setPastBusy]   = useState(false);
   const [sending,    setSending]    = useState('');   // đang gửi đơn nào (chặn bấm 2 lần)
   const [notice,     setNotice]     = useState(null); // { text, ok } — báo ngay trên trang thay cho hộp thoại
   const noticeTimer = React.useRef(null);
@@ -704,6 +707,18 @@ export default function PayrollPage({ staffSection = null } = {}) {
     setMyBonus(meRes.bonus || null);
     setMyAllSessions(monthRes.data || []);
     setEmpReqs(reqRes.data || []);
+  };
+
+  const pickPayMonth = async (year, month) => {
+    if (year === myMonth.y && month === myMonth.m) { setPastPay(null); return; }
+    setPastBusy(true);
+    try {
+      const r = await fetch(`/api/admin/workforce?my_month=1&year=${year}&month=${month}`, { cache: 'no-store' });
+      if (r.status === 401) window.dispatchEvent(new Event('staff-session-expired'));
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'Không tải được tháng này.');
+      setPastPay(j);
+    } catch (err) { say(err.message, false); } finally { setPastBusy(false); }
   };
 
   const handleSubmitFix = async () => {
@@ -2621,6 +2636,16 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
 
   // ── STAFF VIEW ──────────────────────────────────────────────────────────────
   if (currentUser && currentUser.role !== 'admin') {
+    // Tháng đang xem (ô chọn tháng ở phiếu lương): lương, lỗi bị phạt, lịch sử chấm công theo tháng đó.
+    const viewMonth = pastPay ? { y: pastPay.year, m: pastPay.month } : myMonth;
+    const viewSalary = pastPay ? pastPay.salary : mySalary;
+    const viewFines = pastPay ? pastPay.violations || [] : myFines;
+    const viewBonus = pastPay ? null : myBonus;
+    const viewSessions = pastPay ? pastPay.sessions || [] : myAllSessions;
+    const payMonths = Array.from({ length: 12 }, (_, i) => {
+      const d = new Date(Date.UTC(myMonth.y, myMonth.m - 1 - i, 1));
+      return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1 };
+    }).filter(({ y }) => y >= 2025);
     const fmtTime = (iso) => iso ? new Date(iso).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : null;
     return (
       <div className="payroll-page">
@@ -2719,8 +2744,8 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
             const totalWorkH = Math.round((totalWorkMs / 3600000) * 10) / 10;
 
             // Lịch sử tháng này theo ngày làm (lượt dọn quán sau nửa đêm nằm chung ca hôm trước).
-            const thisMonth = `${myMonth.y}-${fmt(myMonth.m)}`;
-            const histDays = [...groupByWorkDay(myAllSessions, myRules).entries()].filter(([d]) => d.slice(0, 7) === thisMonth).sort((a, b) => b[0].localeCompare(a[0]));
+            const thisMonth = `${viewMonth.y}-${fmt(viewMonth.m)}`;
+            const histDays = [...groupByWorkDay(viewSessions, myRules).entries()].filter(([d]) => d.slice(0, 7) === thisMonth).sort((a, b) => b[0].localeCompare(a[0]));
 
             // Header status text
             const headerStatus = isWorking
@@ -2778,7 +2803,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                             totalBreakMs += new Date(todaySessions[i].clock_in) - new Date(todaySessions[i - 1].clock_out);
                         }
                         // Tháng cũ: giờ quá 8 tiếng là tăng ca. Từ tháng 11 tăng ca là giờ ngoài ca chủ duyệt (hiện ở từng ca).
-                        const otMs = !usesDayPay(myMonth.y, myMonth.m) && totalWorkMs > 8 * 3600000 ? totalWorkMs - 8 * 3600000 : 0;
+                        const otMs = !usesDayPay(viewMonth.y, viewMonth.m) && totalWorkMs > 8 * 3600000 ? totalWorkMs - 8 * 3600000 : 0;
                         return (
                           <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1.5px solid #e2e8f0', fontSize: '0.82rem' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700, color: '#0f172a', marginBottom: 3 }}>
@@ -2826,7 +2851,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                   return (
                     <details open style={{ borderTop: '1px solid #e5e7eb' }}>
                       <summary style={{ padding: '10px 18px', fontSize: '0.82rem', fontWeight: 700, color: '#64748b', cursor: 'pointer', listStyle: 'none', display: 'flex', alignItems: 'center', gap: 6 }}>
-                        📋 Lịch sử chấm công tháng {myMonth.m} · {histDays.length} ngày · {short(monthMs)}
+                        📋 Lịch sử chấm công tháng {viewMonth.m}{viewMonth.y !== myMonth.y ? `/${viewMonth.y}` : ''} · {histDays.length} ngày · {short(monthMs)}
                       </summary>
                       <div style={{ padding: '0 12px 14px' }}>
                         <div className="hist-table">
@@ -2921,8 +2946,27 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
             </div>
           )}
 
-          {!formsView && mySalary && (() => {
-            const c = mySalary;
+          {/* Xem lại lương, lỗi, giờ công của tháng cũ. */}
+          {!formsView && (mySalary || pastPay) && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, background: 'white', border: '1px solid #e5e7eb', borderRadius: 14, padding: '10px 14px' }}>
+              <span style={{ fontWeight: 700, fontSize: '0.88rem' }}>📅 Xem tháng</span>
+              <select value={`${viewMonth.y}-${viewMonth.m}`} aria-label="Chọn tháng xem lương" disabled={pastBusy}
+                onChange={e => { const [y, m] = e.target.value.split('-').map(Number); pickPayMonth(y, m); }}
+                style={{ flex: 1, padding: '8px 10px', border: '1.5px solid #cbd5e1', borderRadius: 9, fontSize: '0.9rem', fontWeight: 700, background: 'white' }}>
+                {payMonths.map(({ y, m }, i) => <option key={`${y}-${m}`} value={`${y}-${m}`}>Tháng {m}/{y}{i === 0 ? ' (tháng này)' : ''}</option>)}
+              </select>
+              {pastBusy && <span style={{ fontSize: '0.78rem', color: '#64748b' }}>Đang tải…</span>}
+            </div>
+          )}
+
+          {!formsView && pastPay && !pastPay.salary && (
+            <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: 14, padding: 18, fontSize: '0.86rem', color: '#64748b' }}>
+              Không tải được phiếu lương tháng {pastPay.month}/{pastPay.year}.
+            </div>
+          )}
+
+          {!formsView && viewSalary && (() => {
+            const c = viewSalary;
             const row = (label, value, color) => (
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '6px 0', borderBottom: '1px solid #f1f5f9', fontSize: '0.86rem' }}>
                 <span style={{ color: '#475569' }}>{label}</span>
@@ -2934,7 +2978,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8 }}>
                   <div style={{ fontWeight: 800 }}>💰 Lương tháng {c.month}/{c.year}</div>
                   <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: 6, background: c.locked ? '#dcfce7' : '#fef9c3', color: c.locked ? '#15803d' : '#92400e' }}>
-                    {c.paid_at ? `✅ Đã nhận lương ${ddmm(new Date(Date.parse(c.paid_at) + 7 * 3600000).toISOString().slice(0, 10))}` : c.locked ? '🔒 Đã chốt' : '⏳ Tạm tính đến hôm nay'}
+                    {c.paid_at ? `✅ Đã nhận lương ${ddmm(new Date(Date.parse(c.paid_at) + 7 * 3600000).toISOString().slice(0, 10))}` : c.locked ? '🔒 Đã chốt' : pastPay ? '⏳ Chưa chốt' : '⏳ Tạm tính đến hôm nay'}
                   </span>
                 </div>
                 {!c.base && !c.hourly && !c.dayWage && <div style={{ fontSize: '0.8rem', color: '#b45309', marginBottom: 6 }}>Chủ quán chưa nhập lương cơ bản của bạn.</div>}
@@ -2979,22 +3023,22 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
                 {c.absDays > 0 && (c.rule === 'days'
                   ? row('Nghỉ có đơn', `${fmtNum(c.absDays)} ngày (không tính công)`, '#64748b')
                   : row('Nghỉ có đơn', `−${formatMoney(c.absAmt)} (${fmtNum(c.absDays)} ngày)`, '#dc2626'))}
-                {(c.vioAmt > 0 || myFines.length > 0) && row(`Phạt (${myFines.length} lỗi)`, `−${formatMoney(c.vioAmt)}`, '#dc2626')}
-                {myFines.length > 0 && (
+                {(c.vioAmt > 0 || viewFines.length > 0) && row(`Phạt (${viewFines.length} lỗi)`, `−${formatMoney(c.vioAmt)}`, '#dc2626')}
+                {viewFines.length > 0 && (
                   <div style={{ fontSize: '0.76rem', color: '#64748b', padding: '2px 0 6px', borderBottom: '1px solid #f1f5f9' }}>
-                    {myFines.map((v, i) => <div key={v.id || i}>• {v.date ? `${weekday(v.date)} ${ddmm(v.date)} · ` : ''}{v.self ? '🙋 ' : v.peer ? '🚩 bị báo · ' : ''}{v.reason}{v.note ? ` (${v.note})` : ''} — {Number(v.amount) > 0 ? `trừ ${formatMoney(v.amount)}` : 'chờ chủ quán định tiền'}</div>)}
-                    {myFines.some(v => v.peer) && <div>🚩 = bị đồng nghiệp báo, chủ quán đã duyệt — xem chi tiết ở <Link href={NOTICES_HREF} style={{ color: '#2563eb', fontWeight: 700 }}>Thông báo lỗi</Link>.</div>}
+                    {viewFines.map((v, i) => <div key={v.id || i}>• {v.date ? `${weekday(v.date)} ${ddmm(v.date)} · ` : ''}{v.self ? '🙋 ' : v.peer ? '🚩 bị báo · ' : ''}{v.reason}{v.note ? ` (${v.note})` : ''} — {Number(v.amount) > 0 ? `trừ ${formatMoney(v.amount)}` : 'chờ chủ quán định tiền'}</div>)}
+                    {viewFines.some(v => v.peer) && <div>🚩 = bị đồng nghiệp báo, chủ quán đã duyệt — xem chi tiết ở <Link href={NOTICES_HREF} style={{ color: '#2563eb', fontWeight: 700 }}>Thông báo lỗi</Link>.</div>}
                   </div>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10, paddingTop: 10 }}>
                   <span style={{ fontWeight: 800 }}>{c.locked ? 'Thực lĩnh' : 'Thực lĩnh tạm tính'}</span>
                   <span style={{ fontWeight: 800, fontSize: '1.2rem', color: c.net >= 0 ? '#15803d' : '#dc2626' }}>{formatMoney(c.net)}</span>
                 </div>
-                {myBonus && !c.locked && !myBonus.approved && (
-                  <div style={{ fontSize: '0.8rem', marginTop: 8, padding: '8px 10px', borderRadius: 8, background: myBonus.late || myBonus.forgot ? '#f8fafc' : '#fffbeb', color: '#475569', lineHeight: 1.5 }}>
-                    {myBonus.late || myBonus.forgot
-                      ? `⭐ Chuyên cần: tháng này đã ${[myBonus.late && `trễ ${myBonus.late} lần`, myBonus.forgot && `quên ra ca ${myBonus.forgot} lần`].filter(Boolean).join(', ')} nên không được xét thưởng chuyên cần.`
-                      : `⭐ Chuyên cần: chưa trễ, chưa quên ra ca. Giữ tới cuối tháng và đủ ${fmtNum(myBonus.minDays)} ngày công (đang ${fmtNum(myBonus.units)}) để được chủ quán xét thưởng.`}
+                {viewBonus && !c.locked && !viewBonus.approved && (
+                  <div style={{ fontSize: '0.8rem', marginTop: 8, padding: '8px 10px', borderRadius: 8, background: viewBonus.late || viewBonus.forgot ? '#f8fafc' : '#fffbeb', color: '#475569', lineHeight: 1.5 }}>
+                    {viewBonus.late || viewBonus.forgot
+                      ? `⭐ Chuyên cần: tháng này đã ${[viewBonus.late && `trễ ${viewBonus.late} lần`, viewBonus.forgot && `quên ra ca ${viewBonus.forgot} lần`].filter(Boolean).join(', ')} nên không được xét thưởng chuyên cần.`
+                      : `⭐ Chuyên cần: chưa trễ, chưa quên ra ca. Giữ tới cuối tháng và đủ ${fmtNum(viewBonus.minDays)} ngày công (đang ${fmtNum(viewBonus.units)}) để được chủ quán xét thưởng.`}
                   </div>
                 )}
                 <div style={{ fontSize: '0.74rem', color: '#94a3b8', marginTop: 6, lineHeight: 1.5 }}>
