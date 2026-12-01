@@ -573,3 +573,26 @@ test('owner typed hours for a day: in-shift hours and overtime minutes replace t
   const monthly = computeSalary({ ...base, hourlyRates: [], config: { base_salary: 6000000, overtime_rate: 40000 }, dayOverrides: [{ staff_id: 'a', day: '2026-11-06', in_shift_min: 240 }] });
   assert.deepEqual([monthly.daily.find(d => d.day === '2026-11-06').unit, monthly.workUnits], [0.5, 1.5]);
 });
+
+test('owner sets the late / early cut of one day: 0 = no cut, another number = cut exactly that, empty = the rule', () => {
+  const out = (day, to) => new Date(Date.parse(vnAt(day, to)) + (to < '12:00' ? 86400000 : 0)).toISOString();
+  const sessions = [
+    { id: 'm5', staff_id: 'a', date: '2026-11-05', clock_in: vnAt('2026-11-05', '14:30'), clock_out: out('2026-11-05', '00:00') }, // trễ 30 phút
+    { id: 'm6', staff_id: 'a', date: '2026-11-06', clock_in: vnAt('2026-11-06', '14:00'), clock_out: out('2026-11-06', '23:00') }, // về sớm 60 phút
+  ];
+  const base = { year: 2026, month: 11, staffId: 'a', config: { base_salary: 6000000, overtime_rate: 40000 }, rules: LATE_RULES, lateRules: SHOP_LATE, sessions };
+  const rule = computeSalary(base);
+  assert.ok(rule.lateAmt > 0 && rule.earlyAmt > 0, 'the rule cuts both days');
+  const d5 = rule.daily.find(d => d.day === '2026-11-05'), d6 = rule.daily.find(d => d.day === '2026-11-06');
+  assert.deepEqual([d5.ruleLateCut, d5.rawLate, d6.ruleEarlyCut > 0], [rule.lateAmt, 30, true], 'each day shows what the rule cuts');
+  const free = computeSalary({ ...base, dayOverrides: [{ staff_id: 'a', day: '2026-11-05', late_cut: 0 }, { staff_id: 'a', day: '2026-11-06', early_cut: 0 }] });
+  assert.deepEqual([free.lateAmt, free.earlyAmt, free.net], [0, 0, rule.net + rule.lateAmt + rule.earlyAmt]);
+  assert.ok(free.lateFree.includes('2026-11-05'), 'no late fine suggestion on a day the owner waived');
+  const typed = computeSalary({ ...base, dayOverrides: [{ staff_id: 'a', day: '2026-11-05', late_cut: 10000 }, { staff_id: 'a', day: '2026-11-06', early_cut: 5000 }] });
+  assert.deepEqual([typed.lateAmt, typed.earlyAmt, typed.net], [10000, 5000, rule.net + rule.lateAmt + rule.earlyAmt - 15000]);
+  assert.equal(typed.byDay['2026-11-05'], free.byDay['2026-11-05'] - 10000);
+  assert.equal(typed.daily.find(d => d.day === '2026-11-05').ruleLateCut, rule.lateAmt, 'the rule amount stays visible next to the typed one');
+  // Không trừ quá tiền của ngày.
+  const huge = computeSalary({ ...base, dayOverrides: [{ staff_id: 'a', day: '2026-11-05', late_cut: 99000000 }] });
+  assert.equal(huge.byDay['2026-11-05'], 0);
+});

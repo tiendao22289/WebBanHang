@@ -866,6 +866,29 @@ test('the owner types the paid hours and overtime of one day; leaving both empty
   assert.equal((await set({ in_shift_min: 300 })).status, 503, 'before the migration');
 });
 
+test('the owner sets or waives the late / early cut of one day; typed hours keep it; all empty removes the row', async () => {
+  const state = shop({ payroll_day_overrides: [], payroll_closes: [] });
+  const admin = load(state, ADMIN);
+  const cut = body => post(admin, { action: 'set_day_cut', staff_id: STAFF.id, day: '2026-11-05', ...body });
+  assert.equal((await post(load(state, STAFF), { action: 'set_day_cut', staff_id: STAFF.id, day: '2026-11-05', kind: 'late', amount: 0 })).status, 403);
+  assert.equal((await cut({ kind: 'x', amount: 0 })).status, 400);
+  assert.equal((await cut({ kind: 'late', amount: -5 })).status, 400);
+  assert.equal((await cut({ kind: 'late', amount: 0 })).status, 200);
+  assert.equal((await cut({ kind: 'early', amount: 15000 })).status, 200);
+  assert.deepEqual(plain(state.payroll_day_overrides.map(o => [o.day, o.late_cut, o.early_cut])), [['2026-11-05', 0, 15000]]);
+  assert.equal((await post(admin, { action: 'set_day_override', staff_id: STAFF.id, day: '2026-11-05', in_shift_min: 480 })).status, 200);
+  assert.equal((await post(admin, { action: 'set_day_override', staff_id: STAFF.id, day: '2026-11-05', in_shift_min: null, extra_min: null })).status, 200);
+  assert.deepEqual(plain(state.payroll_day_overrides.map(o => [o.in_shift_min, o.late_cut, o.early_cut])), [[null, 0, 15000]], 'hour edits keep the cuts');
+  assert.equal((await cut({ kind: 'late', amount: '' })).status, 200);
+  assert.equal((await cut({ kind: 'early', amount: null })).status, 200);
+  assert.equal(state.payroll_day_overrides.length, 0, 'everything back to the rule = no row');
+  state.payroll_closes.push({ year: 2026, month: 11, staff_id: STAFF.id, snapshot: {} });
+  assert.equal((await cut({ kind: 'late', amount: 0 })).status, 409, 'closed month');
+  state.payroll_closes.length = 0;
+  state.__noColumn = { payroll_day_overrides: 'late_cut' };
+  assert.equal((await cut({ kind: 'late', amount: 0 })).status, 503, 'before the migration');
+});
+
 test('the owner sets the shop late rule and a rule per person from today; staff cannot', async () => {
   const today = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
   const state = shop({ payroll_late_rules: [{ scope: 'shop', valid_from: '2026-11-04', allowed_minutes: 10, per_minute: true, fixed_amount: 50000, use_shop: false }] });

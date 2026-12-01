@@ -14,3 +14,7 @@ CREATE TABLE IF NOT EXISTS public.payroll_day_overrides (
 ALTER TABLE public.payroll_day_overrides ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.payroll_day_overrides FROM anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.payroll_day_overrides TO service_role;
+-- Tiền trừ đi trễ / về sớm của ngày đó chủ tự đặt (Bảng lương → từng ngày → So với ca): NULL = theo luật đi trễ / về sớm,
+-- 0 = không trừ, số khác = trừ đúng số đó. Không đụng giờ trong ca / tăng ca của ngày.
+ALTER TABLE public.payroll_day_overrides ADD COLUMN IF NOT EXISTS late_cut integer CHECK (late_cut IS NULL OR (late_cut >= 0 AND late_cut <= 100000000));
+ALTER TABLE public.payroll_day_overrides ADD COLUMN IF NOT EXISTS early_cut integer CHECK (early_cut IS NULL OR (early_cut >= 0 AND early_cut <= 100000000));
