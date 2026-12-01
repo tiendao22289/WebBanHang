@@ -1106,6 +1106,7 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
   }, [activeTab, attDayFilter]);
 
   // Attendance edit state
+  const [fixDay, setFixDay] = useState(null); // 'staffId:ngày' — đang ghi ngày có đi làm mà không quét được
   const [editingDay, setEditingDay] = useState(null); // { staffId, day } — đang gõ giờ tính lương của một ngày
   const [editingAtt, setEditingAtt] = useState(null); // { id, staff_id, date, clock_in, clock_out, work_hours, overtime_hours, note }
 
@@ -2051,6 +2052,8 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
       const req = offOf.get(wd), ok = req?.status === 'approved', bg = ok ? '#f8fafc' : '#fef2f2';
       const cell = { verticalAlign: 'top', padding: '8px 10px', background: bg };
       const dayShift = rules ? shiftOf(rules, s.id, wd) : null;
+      const fixOpen = fixDay === `${s.id}:${wd}`, fk = `fix:${s.id}:${wd}:`, sh = dayShift || { start: '08:00', end: '17:00' };
+      const fixIn = draftOf(`${fk}in`, `${wd}T${sh.start}`), fixOut = draftOf(`${fk}out`, `${sh.end <= sh.start ? nextDay(wd) : wd}T${sh.end}`);
       return (
         <tr key={wd}>
           <td style={{ ...cell, whiteSpace: 'nowrap' }}><strong>{weekday(wd)} {ddmm(wd)}</strong>{dayShift && small(`ca ${dayShift.start}–${dayShift.end}${dayShift.own ? ' riêng' : ''}`)}</td>
@@ -2061,11 +2064,21 @@ Gửi rồi bạn KHÔNG sửa hay xoá được. Ghi nhầm thì báo chủ qu�
           </td>
           <td style={cell}>
             <div style={{ color: '#64748b' }}>Không có lượt chấm công</div>
-            {/* Nhân viên có đi làm mà quên quét: điền sẵn giờ ca ngày này vào ô "Thêm lượt" bên dưới, chủ xem lại rồi bấm Thêm lượt. */}
-            {dayShift && <div style={{ marginTop: 3 }}>{mini('+ Đi làm, quên quét: thêm lượt', () => {
-              setDraft(`att:${s.id}:in`, `${wd}T${dayShift.start}`);
-              setDraft(`att:${s.id}:out`, `${dayShift.end <= dayShift.start ? nextDay(wd) : wd}T${dayShift.end}`);
-            }, 'green')}</div>}
+            {/* Nhân viên có đi làm mà không quét được (máy hư, quên…): mở ngay tại dòng này ô giờ vào / ra (điền sẵn giờ ca, sửa
+                được) + lý do, bấm Lưu là ngày đó có lượt chấm công và tính lương như ngày đi làm. */}
+            {fixOpen
+              ? <div style={{ marginTop: 6, padding: 8, border: '1px solid #bbf7d0', background: '#f0fdf4', borderRadius: 8, display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'flex-end' }}>
+                  <strong style={{ flexBasis: '100%', fontSize: '0.76rem', color: '#15803d' }}>✅ Có đi làm ngày {ddmm(wd)} — giờ vào / ra để tính lương</strong>
+                  <label style={label}>Vào<DateTime24 value={fixIn} onChange={v => setDraft(`${fk}in`, v)} /></label>
+                  <label style={label}>Ra<DateTime24 value={fixOut} onChange={v => setDraft(`${fk}out`, v)} /></label>
+                  {textIn(`${fk}note`, 'Lý do (vd: máy hư không quét được)', 200)}
+                  {btn('💾 Lưu ngày đi làm', async () => {
+                    const note = draftOf(`${fk}note`, '').trim() || 'Có đi làm, không quét được';
+                    if (await editAction('add_attendance', { staff_id: s.id, clock_in: isoOf(fixIn), clock_out: isoOf(fixOut), note }, null, fk)) setFixDay(null);
+                  }, 'dark')}
+                  {btn('Huỷ', () => setFixDay(null))}
+                </div>
+              : dayShift && <div style={{ marginTop: 3 }}>{mini('+ Có đi làm, không quét được', () => setFixDay(`${s.id}:${wd}`), 'green')}</div>}
           </td>
         </tr>
       );
