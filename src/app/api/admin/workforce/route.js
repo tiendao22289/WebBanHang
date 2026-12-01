@@ -53,7 +53,7 @@ import { getStaffSession, staffDatabase } from '@/lib/statusAuth';
 import { hashPin, isHashedPin, validPin } from '@/lib/staffPin.mjs';
 import { DEVICE_COOKIE, DEVICE_COOKIE_SECONDS, KIOSK_COOKIE, newDeviceId, readKioskCookie, readKioskQrToken, validDeviceId } from '@/lib/checkinToken.mjs';
 import { closedDaysToDate, loadPayrollMonth, readDayOverrides, monthRange, readClosedDays, readHolidays, readHourlyRates, readLateRules, readMonthClaims, readMonthDrinks, readPayrollSettings, reviewsFor } from '@/lib/payrollMonth.mjs';
-import { AUTO_CLOSE_BY, AUTO_EXTRA_FROM, MIN_TOGGLE_MS, autoClosedIds, clientIp, closeForgottenSessions, currentWorkDay, hhmm, hoursOn, onKioskNetwork, readCheckinSettings, sessionHours, validTime, workDayOf } from '@/lib/attendanceRules.mjs';
+import { AUTO_CLOSE_BY, AUTO_EXTRA_FROM, autoOutStaff, MIN_TOGGLE_MS, autoClosedIds, clientIp, closeForgottenSessions, currentWorkDay, hhmm, hoursOn, onKioskNetwork, readCheckinSettings, sessionHours, validTime, workDayOf } from '@/lib/attendanceRules.mjs';
 import { DAY_PAY_FROM, DEFAULT_OT_RATE, MAX_CYCLE_DAYS, addDays, claimGiven, claimLeft, claimOwed, claimPay, claimText, computeSalary, cycleDue, cycleDueTo, cyclePayday, cyclePeriod, holidayArgs, nothingDue, lateRulesOf, monthKey, monthTallies, payoutDetail,
   payoutPartOfMonth, staffMonthStats, usesDayPay } from '@/lib/payroll.mjs';
 import { activeInMonth } from '@/lib/staffDeparture.mjs';
@@ -584,7 +584,7 @@ async function payrollMonth(db, year, month) {
   return { closes: closes.data || [], leaveDays: leaveDays.data || [], autoClosed: [...new Set(auto.map(r => r.attendance_id))], claims, drinks, peerFines, peerDismissed,
     reviews: await reviewsFor(db, ids), faceHolds: [...await faceHolds(db, ids)],
     bonuses: bonuses.data || [], bonusSettings, fineRules: fineRules.data || [], fineReviews: fineReviews.data || [], violationMeta: meta.data || [],
-    fineWaivers: [...await fineWaivers(db)], dayOverrides,
+    fineWaivers: [...await fineWaivers(db)], dayOverrides, autoOut: [...await autoOutStaff(db)],
     hourlyRates, lateRules, ...holidays, payouts: payouts.error ? [] : payouts.data || [], monthOver: monthOver(year, month) };
 }
 
@@ -2106,6 +2106,18 @@ export async function POST(request) {
       if (days.some(d => !Number.isInteger(d) || d < 1 || d > 30)) return fail('Ngày âm lịch từ 1 đến 30.');
       const r = await db.from('shop_closed_rules').upsert({ valid_from: today, lunar_days: days, updated_by: user.full_name || null, updated_at: isoNow() }, { onConflict: 'valid_from' });
       if (missingTable(r.error)) return fail('Web đang cập nhật phần ngày quán nghỉ, thử lại sau ít phút.', 503);
+      if (r.error) throw r.error;
+      return NextResponse.json({ ok: true }, { headers });
+    }
+
+    // Từng người không cần bấm ra ca: bật = máy tự chốt ra ca lúc hết ca (không tính quên ra ca); tắt = phải bấm ra ca như cũ.
+    if (body.action === 'save_auto_out') {
+      if (!UUID.test(body.staff_id || '')) return fail('Thiếu nhân viên.');
+      const staffId = String(body.staff_id).toLowerCase();
+      const r = body.enabled === true
+        ? await db.from('attendance_auto_out').upsert({ staff_id: staffId, enabled: true, set_by: user.full_name || null, set_at: isoNow() }, { onConflict: 'staff_id' })
+        : await db.from('attendance_auto_out').delete().eq('staff_id', staffId);
+      if (missingTable(r.error)) return fail('Web đang cập nhật phần tự chốt ra ca, thử lại sau ít phút.', 503);
       if (r.error) throw r.error;
       return NextResponse.json({ ok: true }, { headers });
     }

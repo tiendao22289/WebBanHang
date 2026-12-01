@@ -421,6 +421,13 @@ async function main() {
   console.log(JSON.stringify(dayOv));
   if (!dayOv.table_ok || !dayOv.anon_blocked) throw new Error('Chưa cài được phần sửa giờ từng ngày.');
 
+  // Không cần bấm ra ca (attendance_auto_out.sql): máy tự chốt ra ca theo ngày cho người chủ bật.
+  await query(fs.readFileSync(path.join(__dirname, '..', 'supabase', 'migrations', 'attendance_auto_out.sql'), 'utf8'));
+  const [autoOut] = await query(`SELECT to_regclass('public.attendance_auto_out') IS NOT NULL AS table_ok,
+    NOT has_table_privilege('anon', 'public.attendance_auto_out', 'SELECT') AS anon_blocked`);
+  console.log(JSON.stringify(autoOut));
+  if (!autoOut.table_ok || !autoOut.anon_blocked) throw new Error('Chưa cài được phần tự chốt ra ca.');
+
   // Băm mã PIN còn lưu chữ thường (web đang chạy ở 127.0.0.1:3000 làm việc này).
   const crypto = require('node:crypto');
   const serverKey = crypto.createHmac('sha256', key).update('staff-maintenance').digest('hex');
