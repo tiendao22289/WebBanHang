@@ -8,7 +8,8 @@ import {
   Download,
   Wallet,
   Landmark,
-  Receipt
+  Receipt,
+  CheckCircle2
 } from 'lucide-react';
 import { format } from 'date-fns';
 import * as XLSX from 'xlsx';
@@ -42,6 +43,17 @@ function parseDateInput(value) {
   return new Date(year, month - 1, day);
 }
 
+// Hiển thị theo giờ Việt Nam (không phụ thuộc múi giờ của máy/trình duyệt)
+function formatVNDateTime(value) {
+  const d = new Date(value);
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleString('vi-VN', {
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hour12: false,
+    timeZone: 'Asia/Ho_Chi_Minh',
+  });
+}
+
 export default function StatsPage() {
   const [period, setPeriod] = useState('today'); // today, yesterday, 7days, month, quarter, custom
   const [customStart, setCustomStart] = useState(formatDateInput(new Date()));
@@ -65,10 +77,29 @@ export default function StatsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [selectedBill, setSelectedBill] = useState(null);
+  const [retrying, setRetrying] = useState(null); // order_id đang xuất lại hóa đơn điện tử
 
   useEffect(() => {
     fetchStats();
   }, [period]);
+
+  // Xuất lại hóa đơn điện tử cho một bill bị lỗi (dùng lại action của /api/admin/finance).
+  async function retryEinvoice(orderId) {
+    setRetrying(orderId);
+    try {
+      const response = await fetch('/api/admin/finance', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'einvoice_retry', order_id: orderId }),
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.error || 'Không xuất lại được hóa đơn.');
+      await fetchStats();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setRetrying(null);
+    }
+  }
 
   async function fetchStats() {
     setLoading(true);
@@ -530,6 +561,7 @@ export default function StatsPage() {
                   <thead style={{ position: 'sticky', top: 0, background: 'white', zIndex: 1 }}>
                     <tr style={{ borderBottom: '2px solid #e2e8f0', textAlign: 'left', color: '#64748b' }}>
                       <th style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>Mã Bill</th>
+                      <th style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>HĐĐT</th>
                       <th style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>Thời Gian</th>
                       <th style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>PTTT</th>
                       <th style={{ padding: '12px 8px', whiteSpace: 'nowrap', textAlign: 'right' }}>Tổng Tiền</th>
@@ -550,7 +582,38 @@ export default function StatsPage() {
                           onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
                         >
                           <td style={{ padding: '12px 8px', fontWeight: 600, color: '#3b82f6', textDecoration: 'underline' }}>#{order.id.slice(0, 6).toUpperCase()}</td>
-                          <td style={{ padding: '12px 8px' }}>{format(new Date(order.created_at), 'dd/MM/yyyy HH:mm')}</td>
+                          <td style={{ padding: '12px 8px', whiteSpace: 'nowrap' }}>
+                            {order.einvoiceNo ? (
+                              order.einvoicePdf ? (
+                                <a
+                                  href={`/api/admin/einvoice-pdf?order_id=${order.id}`} target="_blank" rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title={`Mở PDF hóa đơn ${order.einvoiceNo}`}
+                                  style={{ color: '#059669', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'underline' }}
+                                >
+                                  <CheckCircle2 size={15} /> {order.einvoiceNo}
+                                </a>
+                              ) : (
+                                <span title={`Đã xuất hóa đơn điện tử ${order.einvoiceNo}`} style={{ color: '#059669', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                  <CheckCircle2 size={15} /> {order.einvoiceNo}
+                                </span>
+                              )
+                            ) : order.einvoiceStatus === 'failed' ? (
+                              <button
+                                onClick={(e) => { e.stopPropagation(); retryEinvoice(order.id); }}
+                                disabled={retrying === order.id}
+                                title="Xuất hóa đơn điện tử bị lỗi — bấm để xuất lại"
+                                style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #f59e0b', background: '#fffbeb', color: '#b45309', fontSize: '0.75rem', fontWeight: 600, cursor: retrying === order.id ? 'default' : 'pointer', whiteSpace: 'nowrap' }}
+                              >
+                                {retrying === order.id ? 'Đang xuất…' : '⚠ Xuất lại'}
+                              </button>
+                            ) : order.einvoiceStatus === 'submitted' || order.einvoiceStatus === 'queued' ? (
+                              <span style={{ color: '#94a3b8', fontSize: '0.8rem' }}>⏳ đang xử lý</span>
+                            ) : (
+                              <span style={{ color: '#cbd5e1' }}>–</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '12px 8px' }}>{formatVNDateTime(order.created_at)}</td>
                           <td style={{ padding: '12px 8px' }}>
                             <span style={{
                               padding: '4px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 600,
@@ -597,7 +660,7 @@ export default function StatsPage() {
 
             <div style={{ marginBottom: '16px', display: 'flex', justifyContent: 'space-between', fontSize: '0.95rem', color: '#475569', backgroundColor: '#f8fafc', padding: '12px', borderRadius: '8px' }}>
               <div>
-                <p style={{ margin: '4px 0' }}><strong>Thời gian:</strong> {format(new Date(selectedBill.created_at), 'dd/MM/yyyy HH:mm')}</p>
+                <p style={{ margin: '4px 0' }}><strong>Thời gian:</strong> {formatVNDateTime(selectedBill.created_at)}</p>
                 <p style={{ margin: '4px 0', display: 'flex', alignItems: 'center', gap: '6px' }}>
                   <strong>PTTT:</strong>
                   <span style={{

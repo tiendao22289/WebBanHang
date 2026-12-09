@@ -334,7 +334,7 @@ const signed = n => `${n < 0 ? '-' : '+'}${vnd(Math.abs(n))}`;
  * `alerts` = { missingPhoto, unchecked } của bill chuyển khoản trong tháng.
  * wagesReady = false: không đọc được chấm công → lãi chưa trừ lương, báo để chủ quán biết.
  */
-export function dailyReportText({ day, monthTotals, accounts = [], alerts = {}, check = null, today = null, noteCategories = [], title = 'Báo cáo', forZalo = true, wagesReady = true }) {
+export function dailyReportText({ day, monthTotals, accounts = [], alerts = {}, check = null, today = null, noteCategories = [], title = 'Báo cáo', forZalo = true, wagesReady = true, einvoice = null }) {
   const [y, m, d] = day.date.split('-');
   const weekday = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'][new Date(`${day.date}T00:00:00Z`).getUTCDay()];
   const accountName = id => accounts.find(a => a.id === id)?.name || 'Không rõ thẻ';
@@ -350,8 +350,14 @@ export function dailyReportText({ day, monthTotals, accounts = [], alerts = {}, 
   if (monthTotals) lines.push(`Tháng ${m} tới nay: thu ${vnd(monthTotals.revenue)} · ${monthTotals.profit < 0 ? 'lỗ' : 'lãi'} ${vnd(Math.abs(monthTotals.profit))}`);
 
   const warnings = dailyWarnings({ day, accounts, alerts, today, wagesReady });
+  // Hóa đơn điện tử còn lỗi / đang chờ sau đợt chạy cuối (23h45) — nhắc chủ vào Sổ thu chi xuất lại.
+  const einvLines = [];
+  if (einvoice) {
+    if (einvoice.failed) einvLines.push(`${einvoice.failed} hóa đơn điện tử xuất lỗi — vào Sổ thu chi, khung Bill trong ngày bấm "Xuất lại"`);
+    else if (einvoice.pending) einvLines.push(`${einvoice.pending} hóa đơn điện tử đang chờ xuất`);
+  }
   lines.push('');
-  if (warnings.length) lines.push(...warnings.map(w => `⚠ ${w}`));
+  if (warnings.length || einvLines.length) lines.push(...warnings.map(w => `⚠ ${w}`), ...einvLines.map(w => `⚠ ${w}`));
   else lines.push('✓ Không có gì bất thường');
   // Kết quả máy tự kiểm tra ngày đó (bill thiếu, CK chưa ảnh, đóng bàn không ảnh, huỷ / bớt món, Sổ tay lệch).
   if (check) lines.push('', ...dayCheckLines(check));

@@ -215,6 +215,31 @@ function buildStats(ordersData) {
   };
 }
 
+// Gắn trạng thái hóa đơn điện tử cho từng bill: einvoiceStatus (issued|failed|submitted|queued|null)
+// và einvoiceNo (số hiệu đầy đủ "2C26TSE-100185"). Trạng thái lấy từ einvoice_jobs (luôn có nếu đã
+// áp einvoice_sepay.sql); số hiệu lấy từ cột orders.einvoice_no, chưa áp migration thì tạm lấy số trần
+// trong job. Thiếu bảng/cột đều bỏ qua êm, không làm hỏng trang Thống kê.
+async function attachEinvoice(supabase, validOrders) {
+  const ids = (validOrders || []).map(o => o.id);
+  if (ids.length === 0) return;
+  const { data: jobs, error: je } = await supabase.from('einvoice_jobs')
+    .select('order_id, status, invoice_no, pdf_url').in('order_id', ids);
+  if (je) return; // chưa áp einvoice_sepay.sql → chưa có hóa đơn điện tử
+  const byId = new Map((jobs || []).map(j => [j.order_id, j]));
+
+  let noById = new Map();
+  const { data: noRows, error: ne } = await supabase.from('orders').select('id, einvoice_no').in('id', ids);
+  if (!ne) noById = new Map((noRows || []).filter(r => r.einvoice_no).map(r => [r.id, r.einvoice_no]));
+
+  for (const o of validOrders) {
+    const j = byId.get(o.id);
+    o.einvoiceStatus = j?.status || null;
+    // Ưu tiên số hiệu đầy đủ trên orders; chưa có cột thì tạm hiện số trần của hóa đơn đã xuất.
+    o.einvoiceNo = noById.get(o.id) || (j?.status === 'issued' ? (j.invoice_no || null) : null);
+    o.einvoicePdf = j?.pdf_url || null; // link PDF để bấm mã mở hóa đơn
+  }
+}
+
 function resolveRange(period, customStart, customEnd) {
   const today = vnDayKey();
 
@@ -257,6 +282,7 @@ export async function GET(request) {
     const supabase = getSupabaseClient();
     const ordersData = await fetchAllOrdersInRange(supabase, startDate, endDate);
     const stats = buildStats(ordersData);
+    await attachEinvoice(supabase, stats.validOrders);
 
     return NextResponse.json({ stats });
   } catch (error) {

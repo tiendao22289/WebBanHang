@@ -1,0 +1,186 @@
+// Orchestrator xuất hóa đơn điện tử — một đợt chạy (quét → gửi → poll).
+// Thuần logic, inject `db` + `transport` nên test được không cần DB/mạng thật.
+//
+// Mỗi đợt (chạy mỗi giờ 16:00–23:00 + 23:45):
+//   1) Xếp hàng mọi bill đủ điều kiện chưa có job (idempotent, DB chặn trùng theo order_id).
+//   2) Lấy invoice_series một lần.
+//   3) Với job 'queued' → gửi tạo hóa đơn; 'submitted' tới hạn → poll trạng thái.
+import { buildEinvoicePayload, EinvoiceBuildError } from './einvoiceBuild.mjs';
+import { EinvoiceApiError } from './sepayEinvoice.mjs';
+
+/** issued_date 'YYYY-MM-DD HH:mm:ss' theo giờ VN (SePay chỉ nhận ngày lập = hôm nay). */
+export function vnIssuedDate(now = new Date()) {
+  const vn = new Date(now.getTime() + 7 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${vn.getUTCFullYear()}-${p(vn.getUTCMonth() + 1)}-${p(vn.getUTCDate())} ${p(vn.getUTCHours())}:${p(vn.getUTCMinutes())}:${p(vn.getUTCSeconds())}`;
+}
+
+const SUBMIT_BACKOFF_MS = 5 * 60 * 1000;
+const POLL_FIRST_MS = 3000;
+// Đệm thanh toán: chỉ xuất đơn đã trả tiền cách đây ít nhất ngần này, phòng khi bill
+// vừa thanh toán còn bị sửa/hủy. Đợt quét cuối ngày (final) bỏ qua đệm này.
+const PAID_GRACE_MS = 5 * 60 * 1000;
+// Gửi/poll song song tối đa ngần này job một lúc (phần còn lại xếp hàng chờ). Mỗi job
+// thao tác hoàn toàn riêng theo order_id nên không lẫn nhau; giới hạn để không dồn dập
+// gọi SePay. Chốt sổ cuối ngày ~100 đơn: ~100/8 lượt thay vì 100 lần tuần tự.
+const DEFAULT_CONCURRENCY = 8;
+
+/** Chạy worker trên từng item, tối đa `limit` cái cùng lúc. Lỗi 1 item do worker tự nuốt. */
+async function mapPool(items, limit, worker) {
+  const list = Array.isArray(items) ? items : [...items];
+  if (list.length === 0) return;
+  const width = Math.max(1, Math.min(limit | 0 || 1, list.length));
+  let next = 0;
+  async function lane() {
+    while (next < list.length) {
+      const i = next++;
+      await worker(list[i], i);
+    }
+  }
+  await Promise.all(Array.from({ length: width }, () => lane()));
+}
+
+/**
+ * Số hiệu hóa đơn đầy đủ gồm cả ký hiệu, dạng "2C26TSE-100185":
+ * ký hiệu = document_type (mẫu số, vd 2) + invoice_series (vd C26TSE). SePay trả cả hai
+ * trong phản hồi tạo hóa đơn. Thiếu series thì trả về số trần; thiếu số thì null.
+ */
+export function fullInvoiceNo(inv = {}) {
+  const num = inv.invoice_number != null ? String(inv.invoice_number) : '';
+  if (!num) return null;
+  const series = inv.invoice_series ? `${inv.document_type != null ? inv.document_type : ''}${inv.invoice_series}` : '';
+  return series ? `${series}-${num}` : num;
+}
+
+export async function runEinvoiceOnce({ db, transport, config, now = new Date(), final = false, graceMs = PAID_GRACE_MS, concurrency = DEFAULT_CONCURRENCY, maxAttempts = 5, log = () => {} }) {
+  const result = { queued: 0, submitted: 0, issued: 0, failed: 0, pending: 0, skipped: null };
+  if (!config || !config.enabled) { result.skipped = 'disabled'; return result; }
+  if (!config.provider_account_id) { result.skipped = 'no_provider_account'; return result; }
+  const width = Math.max(1, Number(config.concurrency) || concurrency);
+
+  // 1) Xếp hàng bill mới. Đợt thường: chỉ đơn đã thanh toán ≥ graceMs trước. Đợt cuối ngày
+  //    (final): quét hết đơn còn lại, kể cả đơn chưa có paid_at.
+  const paidBefore = final ? null : new Date(now.getTime() - graceMs).toISOString();
+  const toQueue = await db.listOrdersToQueue({ startDate: config.start_date || null, paidBefore });
+  await mapPool(toQueue, width, async (o) => {
+    try {
+      await db.insertJob({
+        order_id: o.id, reference_code: `bk-${o.id}`,
+        business_date: o.business_date, amount: o.amount, payment_method: o.payment_method,
+      });
+      result.queued++;
+    } catch (e) { log('insertJob', o.id, e?.message); }
+  });
+
+  // 2) Job còn phải xử lý, tới hạn.
+  const jobs = (await db.listActiveJobs()).filter((j) => isDue(j, now));
+  if (jobs.length === 0) return result;
+
+  let series;
+  try {
+    series = await transport.getInvoiceSeries(config.provider_account_id, config.template_code || '2');
+  } catch (e) { result.skipped = `series_error: ${e?.message}`; return result; }
+
+  const issuedDate = vnIssuedDate(now);
+  // Gửi/poll song song: mỗi job tách biệt theo order_id (reference_code bk-<order_id>,
+  // updateJob lọc .eq order_id) nên không ghi đè nhau; width giới hạn số job cùng lúc.
+  await mapPool(jobs, width, async (job) => {
+    try {
+      if (job.status === 'queued') await submitOne({ db, transport, config, job, series, issuedDate, result, maxAttempts });
+      else if (job.status === 'submitted') await pollOne({ db, transport, job, result, log });
+    } catch (e) { log('job', job.order_id, e?.message); }
+  });
+  return result;
+}
+
+function isDue(job, now) {
+  if (job.status === 'queued' || job.status === 'submitted') {
+    return !job.next_check_at || new Date(job.next_check_at) <= now;
+  }
+  return false; // issued / failed: đã xong
+}
+
+async function submitOne({ db, transport, config, job, series, issuedDate, result, maxAttempts }) {
+  const data = await db.getOrderForInvoice(job.order_id);
+  if (!data || !data.order) {
+    await db.updateJob(job.order_id, { status: 'failed', error: 'Không còn đơn để xuất', next_check_at: null });
+    result.failed++;
+    return;
+  }
+  let payload;
+  try {
+    ({ payload } = buildEinvoicePayload({ order: data.order, items: data.items, config, invoiceSeries: series, issuedDate }));
+  } catch (e) {
+    if (e instanceof EinvoiceBuildError) {
+      await db.updateJob(job.order_id, { status: 'failed', error: `Dựng hóa đơn lỗi: ${e.message}`, next_check_at: null });
+      result.failed++;
+      return;
+    }
+    throw e;
+  }
+  try {
+    const { trackingCode } = await transport.createInvoice(payload);
+    await db.updateJob(job.order_id, {
+      status: 'submitted', tracking_code: trackingCode, error: null,
+      attempts: (job.attempts || 0) + 1, next_check_at: new Date(Date.now() + POLL_FIRST_MS).toISOString(),
+    });
+    result.submitted++;
+  } catch (e) {
+    await handleApiError({ db, job, e, result, maxAttempts, phase: 'submit' });
+  }
+}
+
+async function pollOne({ db, transport, job, result, log = () => {} }) {
+  let res;
+  try { res = await transport.checkCreate(job.tracking_code); }
+  catch (e) { await handleApiError({ db, job, e, result, maxAttempts: Infinity, phase: 'poll' }); return; }
+
+  if (res.status === 'Success') {
+    const inv = res.invoice || {};
+    await db.updateJob(job.order_id, {
+      status: 'issued', invoice_no: inv.invoice_number || null, pdf_url: inv.pdf_url || null,
+      issued_date: inv.issued_date || null, error: null, next_check_at: null,
+    });
+    result.issued++;
+    // Chép số hiệu đầy đủ (ký hiệu + số) lên đơn để trang Thống kê hiện nhanh; lỗi không chặn.
+    const einvoiceNo = fullInvoiceNo(inv);
+    if (einvoiceNo && db.markOrderIssued) {
+      try { await db.markOrderIssued(job.order_id, einvoiceNo); }
+      catch (e) { log('markOrderIssued', job.order_id, e?.message); }
+    }
+  } else if (res.status === 'Failed') {
+    await db.updateJob(job.order_id, { status: 'failed', error: res.invoice?.message || res.message || 'SePay trả Failed', next_check_at: null });
+    result.failed++;
+  } else {
+    const next = res.retry?.next_retry_at ? vnToIso(res.retry.next_retry_at) : new Date(Date.now() + 60000).toISOString();
+    await db.updateJob(job.order_id, { next_check_at: next });
+    result.pending++;
+  }
+}
+
+async function handleApiError({ db, job, e, result, maxAttempts, phase }) {
+  const api = e instanceof EinvoiceApiError ? e : null;
+  // 409: hóa đơn cho reference_code này đã có → coi như đã gửi, chuyển sang poll.
+  if (api && (api.code === 'EINVOICE_DOCUMENT_EXISTED' || api.status === 409)) {
+    await db.updateJob(job.order_id, { status: 'submitted', error: null, next_check_at: new Date().toISOString() });
+    result.submitted++;
+    return;
+  }
+  const retryable = api ? api.retryable : true;
+  const attempts = (job.attempts || 0) + (phase === 'submit' ? 1 : 0);
+  if (retryable && attempts < maxAttempts) {
+    await db.updateJob(job.order_id, { error: `Tạm lỗi: ${e.message}`, attempts, next_check_at: new Date(Date.now() + SUBMIT_BACKOFF_MS).toISOString() });
+    result.pending++;
+  } else {
+    await db.updateJob(job.order_id, { status: 'failed', error: e.message, attempts, next_check_at: null });
+    result.failed++;
+  }
+}
+
+/** 'Y-m-d H:i:s' giờ VN → ISO UTC. */
+function vnToIso(vnTimeStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(vnTimeStr));
+  if (!m) return new Date(Date.now() + 60000).toISOString();
+  const [, Y, Mo, D, H, Mi, S] = m;
+  return new Date(Date.UTC(+Y, +Mo - 1, +D, +H - 7, +Mi, +S)).toISOString();
+}

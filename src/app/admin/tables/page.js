@@ -1583,6 +1583,55 @@ export default function TablesPage() {
     }
   }
 
+  // Tự gộp mọi bill đang mở của nhóm bàn thành 1 bill TRƯỚC khi thanh toán, để một lần thu
+  // = một bill (tiết kiệm lượt hóa đơn điện tử — mua theo số lượng). Gộp KHÔNG đổi tiền / quà /
+  // giảm giá: các khoản này vốn đã tính theo cả nhóm bàn, gộp chỉ dồn dòng về một order.
+  // Fallback an toàn: gộp lỗi vì bất kỳ lý do gì (vd phiếu in chưa xong → merge_bills_atomic chặn)
+  // thì KHÔNG chặn thanh toán — vẫn trả bình thường nhiều bill như trước. Trả về true nếu đã gộp.
+  async function tryMergeBillsForPayment(table, bills) {
+    try {
+      if (!bills || bills.length <= 1) return false;
+      // bills đã được getFreshPaymentSnapshot sắp theo created_at tăng dần → bills[0] là bill gốc.
+      const mainBill = bills[0];
+      const allBillIds = bills.map(b => b.id);
+      const otherIds = allBillIds.filter(id => id !== mainBill.id);
+      const { error } = await supabase.rpc('merge_bills_atomic', {
+        p_all_bill_ids: allBillIds,
+        p_main_bill_id: mainBill.id,
+        p_other_bill_ids: otherIds,
+        p_new_total: 0,
+        p_new_items: [],
+      });
+      if (error) {
+        console.warn('[auto-merge khi thanh toán] bỏ qua gộp, thanh toán nhiều bill:', error.message);
+        return false;
+      }
+      await fetchTables([table.id]);
+      return true;
+    } catch (e) {
+      console.warn('[auto-merge khi thanh toán] lỗi, bỏ qua gộp:', e?.message);
+      return false;
+    }
+  }
+
+  // Điểm vào DUY NHẤT của thanh toán (cả 3 nút "Thanh toán" đều gọi hàm này): tự gộp bill trước,
+  // rồi mở modal xác nhận (tiền mặt / chuyển khoản). Gộp trước khi sinh mã QR nên QR luôn khớp 1 bill.
+  async function openPaymentConfirm(table) {
+    if (!table) return;
+    setTransactionCode(null);
+    let snapshot = await getFreshPaymentSnapshot(table);
+    if ((snapshot.bills?.length || 0) > 1) {
+      const merged = await tryMergeBillsForPayment(table, snapshot.bills);
+      if (merged) snapshot = await getFreshPaymentSnapshot(table);
+    }
+    if (promptFixUnpricedItems(snapshot.unpricedItems)) return;
+    if (snapshot.total <= 0 || snapshot.bills.length === 0) {
+      Swal.fire('Lỗi', 'Tổng tiền thanh toán đang là 0đ. Vui lòng tải lại bàn và kiểm tra món trước khi thanh toán.', 'error');
+      return;
+    }
+    setConfirmPayment({ table, totalAmount: snapshot.total, transactionCode: null });
+  }
+
   async function getFreshPaymentSnapshot(tableObj) {
     const table = typeof tableObj === 'object' ? tableObj : { id: tableObj, merged_with: null };
 
@@ -4033,17 +4082,7 @@ export default function TablesPage() {
                   🗑️ Huỷ đơn
                 </button>
                 <button
-                  onClick={async () => {
-                    if (!selectedTable) return;
-                    setTransactionCode(null);
-                    const snapshot = await getFreshPaymentSnapshot(selectedTable);
-                    if (promptFixUnpricedItems(snapshot.unpricedItems)) return;
-                    if (snapshot.total <= 0 || snapshot.bills.length === 0) {
-                      Swal.fire('Lỗi', 'Tổng tiền thanh toán đang là 0đ. Vui lòng tải lại bàn và kiểm tra món trước khi thanh toán.', 'error');
-                      return;
-                    }
-                    setConfirmPayment({ table: selectedTable, totalAmount: snapshot.total, transactionCode: null });
-                  }}
+                  onClick={() => openPaymentConfirm(selectedTable)}
                   style={{ flex: 2, padding: '10px', border: 'none', borderRadius: 8, background: '#2563eb', color: 'white', fontWeight: 700, cursor: 'pointer', fontSize: '0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
                   💵 Thanh toán
                 </button>
@@ -5694,16 +5733,7 @@ export default function TablesPage() {
 
                       {/* Thanh toán — solid blue pill, widest */}
                       <button
-                        onClick={async () => {
-                          setTransactionCode(null);
-                          const snapshot = await getFreshPaymentSnapshot(selectedTable);
-                          if (promptFixUnpricedItems(snapshot.unpricedItems)) return;
-                          if (snapshot.total <= 0 || snapshot.bills.length === 0) {
-                            Swal.fire('Lỗi', 'Tổng tiền thanh toán đang là 0đ. Vui lòng tải lại bàn và kiểm tra món trước khi thanh toán.', 'error');
-                            return;
-                          }
-                          setConfirmPayment({ table: selectedTable, totalAmount: snapshot.total, transactionCode: null });
-                        }}
+                        onClick={() => openPaymentConfirm(selectedTable)}
                         style={{
                           flex: 2,
                           padding: '8px 10px',
@@ -7240,16 +7270,7 @@ export default function TablesPage() {
 
                 {/* Thanh toán — same handler as the table action bar */}
                 <button
-                  onClick={async () => {
-                    setTransactionCode(null);
-                    const snapshot = await getFreshPaymentSnapshot(selectedTable);
-                    if (promptFixUnpricedItems(snapshot.unpricedItems)) return;
-                    if (snapshot.total <= 0 || snapshot.bills.length === 0) {
-                      Swal.fire('Lỗi', 'Tổng tiền thanh toán đang là 0đ. Vui lòng tải lại bàn và kiểm tra món trước khi thanh toán.', 'error');
-                      return;
-                    }
-                    setConfirmPayment({ table: selectedTable, totalAmount: snapshot.total, transactionCode: null });
-                  }}
+                  onClick={() => openPaymentConfirm(selectedTable)}
                   style={{
                     flex: 1, padding: '8px 0',
                     borderRadius: 100, border: 'none',

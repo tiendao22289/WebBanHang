@@ -38,6 +38,9 @@ import { purgeOldReceiptImages, signReceiptImages } from '@/lib/receiptImages.mj
 import { loadPayrollMonth, readClosedDays, readLateRules } from '@/lib/payrollMonth.mjs';
 import { claimText, payrollCost } from '@/lib/payroll.mjs';
 import { addCosts, addItemCosts, namedCostList } from '@/lib/noteCategories.mjs';
+import { makeEinvoiceDb } from '@/lib/einvoiceDb.mjs';
+import { makeTransport } from '@/lib/einvoiceTransport.mjs';
+import { runEinvoiceOnce } from '@/lib/einvoiceRun.mjs';
 import { allOpenDebts } from '@/lib/notesDebts.mjs';
 import { spiceCostByDay, spiceDayData } from '@/lib/spiceOrders.mjs';
 import { EXPENSE_PERIODS, expenseBreakdown, expensePeriod, monthsBetween, periodCostTotal } from '@/lib/expenseBreakdown.mjs';
@@ -396,6 +399,27 @@ function reportKeyOk(request, purpose = 'finance-daily-report') {
   return given.length === want.length && timingSafeEqual(Buffer.from(given), Buffer.from(want));
 }
 
+// Cài đặt hóa đơn điện tử (finance_settings key 'einvoice'); null nếu chưa áp migration einvoice_sepay.sql.
+async function readEinvoiceConfig(db) {
+  const { data, error } = await db.from('finance_settings').select('value').eq('key', 'einvoice').maybeSingle();
+  if (error) return null;
+  return data?.value || null;
+}
+
+// Hóa đơn điện tử còn lỗi / đang chờ của một ngày, để nhắc trong báo cáo Zalo. null = chưa áp
+// migration hoặc chưa bật (không nhắc). failed/pending = 0 khi mọi hóa đơn đã xuất xong.
+async function einvoiceReportSummary(db, date) {
+  const config = await readEinvoiceConfig(db);
+  if (!config || !config.enabled) return null;
+  const { data, error } = await db.from('einvoice_jobs').select('status').eq('business_date', date);
+  if (error) return null;
+  const list = data || [];
+  return {
+    failed: list.filter(j => j.status === 'failed').length,
+    pending: list.filter(j => j.status === 'queued' || j.status === 'submitted').length,
+  };
+}
+
 // Đơn nhân viên đang chờ chủ duyệt (ứng lương, báo nghỉ) + khoản chi hộ quán chờ duyệt (request_type 'expense'; bảng chưa có thì bỏ qua).
 async function pendingStaffRequests(db) {
   const [reqs, claims, peers] = await Promise.all([
@@ -589,7 +613,8 @@ async function buildDailyReport(db, { date, today, title, sections, forZalo = tr
   const alerts = await transferAlerts(db, monthBounds(date.slice(0, 7)).start, date, today).catch(() => ({}));
   const check = await readCheck(db, date).catch(error => { console.error('[admin/finance] read check', error); return null; });
   const wagesReady = summary.wagesReady;
-  const text = dailyReportText({ day, monthTotals, accounts, alerts, check, today, noteCategories, title, forZalo, wagesReady });
+  const einvoice = await einvoiceReportSummary(db, date).catch(error => { console.error('[admin/finance] einvoice summary', error); return null; });
+  const text = dailyReportText({ day, monthTotals, accounts, alerts, check, today, noteCategories, title, forZalo, wagesReady, einvoice });
   // Các tin sau: thất thoát / nhân viên / so sánh, rồi Sổ tay của ngày (lỗi ở đây không chặn tin tổng kết).
   const range = { start: new Date(vnDayStartIso(date)), end: new Date(vnDayStartIso(addDays(date, 1))) };
   let insights = [];
@@ -1080,9 +1105,38 @@ export async function POST(request) {
       if (date < FINANCE_START_DATE || date > today) return NextResponse.json({ error: 'Ngày không hợp lệ.' }, { status: 400, headers });
       return NextResponse.json({ ok: true, audit: await auditDay(statusDatabase(), date, today) }, { headers });
     }
+    // Xuất hóa đơn điện tử một đợt (workflow "E-invoice Run" gọi mỗi giờ 16:00–23:00 + 23:45 VN).
+    if (body.action === 'einvoice_run' && reportKeyOk(request, 'einvoice-run')) {
+      const db = statusDatabase();
+      const config = await readEinvoiceConfig(db);
+      if (!config) return NextResponse.json({ ok: true, skipped: 'chưa áp migration einvoice_sepay.sql' }, { headers });
+      const result = await runEinvoiceOnce({
+        db: makeEinvoiceDb(db),
+        transport: makeTransport(),
+        config,
+        final: body.final === true, // đợt quét cuối ngày: bỏ đệm 5 phút, quét hết đơn còn lại
+        log: (...a) => console.error('[einvoice]', ...a),
+      });
+      return NextResponse.json({ ok: true, result }, { headers });
+    }
     const session = await requireOwner(request);
     if (session.code !== 200) return deny(session.code);
     const db = statusDatabase();
+
+    // Xuất lại một hóa đơn điện tử bị lỗi: đặt lại về hàng đợi rồi chạy ngay một đợt.
+    if (body.action === 'einvoice_retry') {
+      const orderId = String(body.order_id || '');
+      if (!UUID.test(orderId)) return NextResponse.json({ error: 'Thiếu mã đơn.' }, { status: 400, headers });
+      const config = await readEinvoiceConfig(db);
+      if (!config) return NextResponse.json({ error: 'Chưa áp migration einvoice_sepay.sql.' }, { status: 503, headers });
+      const { data: job, error: je } = await db.from('einvoice_jobs').select('order_id, status').eq('order_id', orderId).maybeSingle();
+      if (je || !job) return NextResponse.json({ error: 'Không tìm thấy hóa đơn.' }, { status: 404, headers });
+      if (job.status === 'issued') return NextResponse.json({ error: 'Hóa đơn này đã xuất rồi.' }, { status: 409, headers });
+      await db.from('einvoice_jobs').update({ status: 'queued', tracking_code: null, error: null, attempts: 0, next_check_at: null }).eq('order_id', orderId);
+      const result = await runEinvoiceOnce({ db: makeEinvoiceDb(db), transport: makeTransport(), config, log: (...a) => console.error('[einvoice]', ...a) });
+      const { data: after } = await db.from('einvoice_jobs').select('status, invoice_no, pdf_url, error').eq('order_id', orderId).maybeSingle();
+      return NextResponse.json({ ok: true, result, status: after?.status || null, invoiceNo: after?.invoice_no || null, pdfUrl: after?.pdf_url || null, error: after?.error || null }, { headers });
+    }
 
     if (body.action === 'save_item_group' || body.action === 'delete_item_group') {
       const groups = await readItemGroups(db);
