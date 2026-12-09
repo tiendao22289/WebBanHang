@@ -109,7 +109,9 @@ async function submitOne({ db, transport, config, job, series, issuedDate, resul
   }
   let payload;
   try {
-    ({ payload } = buildEinvoicePayload({ order: data.order, items: data.items, config, invoiceSeries: series, issuedDate }));
+    // draft_mode (finance_settings.einvoice.draft_mode = true) → xuất NHÁP để test trên prod,
+    // không phát hành/không gửi thuế. Thiếu / false → xuất thật (is_draft=false). Mặc định thật.
+    ({ payload } = buildEinvoicePayload({ order: data.order, items: data.items, config, invoiceSeries: series, issuedDate, isDraft: config.draft_mode === true }));
   } catch (e) {
     if (e instanceof EinvoiceBuildError) {
       await db.updateJob(job.order_id, { status: 'failed', error: `Dựng hóa đơn lỗi: ${e.message}`, next_check_at: null });
