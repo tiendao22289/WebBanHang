@@ -1,11 +1,13 @@
 name: E-invoice Run
 # Xuất hóa đơn điện tử: quét bill chưa xuất rồi gửi + poll. Chạy mỗi giờ
-# 16:00–23:00 (giờ VN) và một lần cuối 23:45. GitHub cron tính theo UTC
-# (VN = UTC+7), không theo giờ máy runner.
+# 16:00–23:00 (giờ VN), một lần chốt cuối 23:50, và một đợt chốt 02:00 sáng
+# (rollover: dời đơn sót của ngày cũ sang 00:05 ngày mới rồi xuất hết — khách
+# ngồi qua nửa đêm). GitHub cron tính theo UTC (VN = UTC+7), không theo giờ runner.
 on:
   schedule:
     - cron: '0 9-16 * * *'    # 16:00–23:00 giờ VN
-    - cron: '45 16 * * *'     # 23:45 giờ VN (đợt chốt cuối trong ngày)
+    - cron: '50 16 * * *'     # 23:50 giờ VN (đợt chốt cuối trong ngày)
+    - cron: '0 19 * * *'      # 02:00 sáng giờ VN (đợt chốt rollover sang ngày mới)
   workflow_dispatch:
 permissions:
   contents: read
@@ -24,11 +26,13 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
       - name: Issue pending e-invoices
-        # Đợt 23:45 (cron '45 16 * * *') là đợt chốt cuối ngày → truyền --final để quét hết
-        # đơn còn lại, bỏ đệm 5 phút. Dùng cron nào kích hoạt, không dựa vào đồng hồ runner.
+        # Đợt 23:50 (cron '50 16 * * *') là đợt chốt cuối ngày → --final: quét hết đơn còn lại,
+        # bỏ đệm 5 phút. Đợt 02:00 sáng (cron '0 19 * * *') → --rollover: dời đơn sót của ngày
+        # cũ sang 00:05 ngày mới rồi quét hết. Dùng cron nào kích hoạt, không dựa đồng hồ runner.
         env:
-          EINVOICE_FINAL: ${{ github.event.schedule == '45 16 * * *' && '--final' || '' }}
+          EINVOICE_FINAL: ${{ github.event.schedule == '50 16 * * *' && '--final' || '' }}
+          EINVOICE_ROLLOVER: ${{ github.event.schedule == '0 19 * * *' && '--rollover' || '' }}
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
-          & node scripts/einvoice-run.cjs 'C:\Tool\SupabaseLocal\production.env' $env:EINVOICE_FINAL
+          & node scripts/einvoice-run.cjs 'C:\Tool\SupabaseLocal\production.env' $env:EINVOICE_FINAL $env:EINVOICE_ROLLOVER
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1115,6 +1115,7 @@ export async function POST(request) {
         transport: makeTransport(),
         config,
         final: body.final === true, // đợt quét cuối ngày: bỏ đệm 5 phút, quét hết đơn còn lại
+        rollover: body.rollover === true, // đợt chốt 2h sáng: dời đơn sót ngày cũ sang ngày mới rồi quét hết
         log: (...a) => console.error('[einvoice]', ...a),
       });
       return NextResponse.json({ ok: true, result }, { headers });

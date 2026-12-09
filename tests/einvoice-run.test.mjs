@@ -30,6 +30,15 @@ function makeDb({ orders = [], jobs = [] }) {
     },
     async updateJob(id, patch) { Object.assign(map.get(id), patch); },
     async markOrderIssued(id, no) { einv.set(id, no); },
+    async rolloverStragglers({ dayStartIso, newStamp }) {
+      let moved = 0;
+      for (const o of orders) {
+        if (map.has(o.id)) continue; // đã có job
+        if (o.created_at && new Date(o.created_at).getTime() >= new Date(dayStartIso).getTime()) continue; // đã thuộc ngày mới
+        o.created_at = newStamp; o.paid_at = newStamp; moved++;
+      }
+      return { moved };
+    },
   };
 }
 
@@ -118,6 +127,21 @@ test('đợt cuối ngày (final): quét hết, kể cả đơn mới trả và 
   assert.ok(db.map.has('recent'), 'đợt cuối bỏ đệm 5 phút');
   assert.ok(db.map.has('nopaid'), 'đợt cuối quét cả đơn chưa có paid_at');
   assert.equal(r.queued, 2);
+});
+
+test('rollover (chốt 2h sáng): dời đơn sót ngày cũ → 00:05 ngày mới rồi xuất', async () => {
+  const now = new Date('2026-12-09T19:00:00Z'); // 02:00 VN ngày 2026-12-10
+  const late = ORDER({ id: 'late', created_at: '2026-12-09T16:30:00Z', paid_at: '2026-12-09T18:30:00Z' }); // tạo 23:30 ngày 09
+  const fresh = ORDER({ id: 'fresh', created_at: '2026-12-09T17:30:00Z', paid_at: '2026-12-09T17:40:00Z' }); // 00:30 VN ngày 10 (đã là ngày mới)
+  const db = makeDb({ orders: [late, fresh] });
+  const r = await runEinvoiceOnce({ db, transport: okTransport(), config: CONFIG, now, rollover: true });
+  assert.equal(r.rolled, 1, 'chỉ dời đơn tạo trước đầu ngày mới');
+  assert.equal(late.created_at, '2026-12-10T00:05:00+07:00', 'đơn sót: created_at dời sang 00:05 ngày mới');
+  assert.equal(late.paid_at, '2026-12-10T00:05:00+07:00', 'đơn sót: paid_at dời sang 00:05 ngày mới');
+  assert.equal(fresh.created_at, '2026-12-09T17:30:00Z', 'đơn đã thuộc ngày mới: không dời');
+  // Xuất hết (rollover = quét hết): cả đơn dời lẫn đơn ngày mới đều được xếp hàng + gửi.
+  assert.equal(r.queued, 2);
+  assert.equal(r.submitted, 2);
 });
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));

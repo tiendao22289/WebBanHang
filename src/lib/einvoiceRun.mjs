@@ -52,15 +52,31 @@ export function fullInvoiceNo(inv = {}) {
   return series ? `${series}-${num}` : num;
 }
 
-export async function runEinvoiceOnce({ db, transport, config, now = new Date(), final = false, graceMs = PAID_GRACE_MS, concurrency = DEFAULT_CONCURRENCY, maxAttempts = 5, log = () => {} }) {
-  const result = { queued: 0, submitted: 0, issued: 0, failed: 0, pending: 0, skipped: null };
+export async function runEinvoiceOnce({ db, transport, config, now = new Date(), final = false, rollover = false, graceMs = PAID_GRACE_MS, concurrency = DEFAULT_CONCURRENCY, maxAttempts = 5, log = () => {} }) {
+  const result = { queued: 0, submitted: 0, issued: 0, failed: 0, pending: 0, rolled: 0, skipped: null };
   if (!config || !config.enabled) { result.skipped = 'disabled'; return result; }
   if (!config.provider_account_id) { result.skipped = 'no_provider_account'; return result; }
   const width = Math.max(1, Number(config.concurrency) || concurrency);
 
+  // 0) Đợt chốt 2h sáng (rollover): dời đơn sót của ngày cũ sang 00:05 ngày mới (giờ VN),
+  //    rồi quét hết như đợt cuối ngày — để gộp hóa đơn với đơn của ngày mới.
+  if (rollover && db.rolloverStragglers) {
+    const vn = new Date(now.getTime() + 7 * 3600000);
+    const today = vn.toISOString().slice(0, 10); // 'YYYY-MM-DD' giờ VN của lúc chạy (ngày mới)
+    try {
+      const r = await db.rolloverStragglers({
+        startDate: config.start_date || null,
+        dayStartIso: `${today}T00:00:00+07:00`,
+        newStamp: `${today}T00:05:00+07:00`,
+      });
+      result.rolled = r?.moved || 0;
+    } catch (e) { log('rollover', e?.message); }
+  }
+  const effFinal = final || rollover; // rollover cũng quét hết, bỏ đệm 5 phút
+
   // 1) Xếp hàng bill mới. Đợt thường: chỉ đơn đã thanh toán ≥ graceMs trước. Đợt cuối ngày
-  //    (final): quét hết đơn còn lại, kể cả đơn chưa có paid_at.
-  const paidBefore = final ? null : new Date(now.getTime() - graceMs).toISOString();
+  //    (final) / chốt 2h sáng (rollover): quét hết đơn còn lại, kể cả đơn chưa có paid_at.
+  const paidBefore = effFinal ? null : new Date(now.getTime() - graceMs).toISOString();
   const toQueue = await db.listOrdersToQueue({ startDate: config.start_date || null, paidBefore });
   await mapPool(toQueue, width, async (o) => {
     try {
