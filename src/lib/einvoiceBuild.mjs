@@ -41,10 +41,12 @@ function itemCode(it, lineNo) {
  * @param {string}   [a.currency]    Mặc định 'VND'.
  * @param {boolean}  [a.isDraft]     true = xuất nháp (xem trước, không phát hành, không tính hạn ngạch,
  *                                   không gửi thuế, xóa được). Mặc định false = phát hành thật.
+ * @param {object}   [a.buyer]       Người mua theo yêu cầu khách (einvoice_buyers): { type:'personal'|'company',
+ *                                   name, legal_name, tax_code, address, email, phone }. Thiếu → dùng buyer_name mặc định.
  * @returns {{ payload: object, amount: number, referenceCode: string }}
  * @throws {EinvoiceBuildError} khi thiếu dữ liệu hoặc tổng các dòng không khớp tiền bill.
  */
-export function buildEinvoicePayload({ order, items, config, invoiceSeries, issuedDate, currency = 'VND', isDraft = false }) {
+export function buildEinvoicePayload({ order, items, config, invoiceSeries, issuedDate, currency = 'VND', isDraft = false, buyer = null }) {
   if (!order || !order.id) throw new EinvoiceBuildError('Thiếu order.id');
   if (!invoiceSeries) throw new EinvoiceBuildError('Thiếu invoice_series (ký hiệu hóa đơn)');
   if (!issuedDate) throw new EinvoiceBuildError('Thiếu issued_date (ngày lập)');
@@ -111,10 +113,33 @@ export function buildEinvoicePayload({ order, items, config, invoiceSeries, issu
     reference_code: `bk-${order.id}`,
     payment_method: paymentMethod,
     is_draft: isDraft === true,
-    buyer: { type: 'personal', name: buyerName },
+    buyer: buildBuyer(buyer, buyerName),
     items: lines,
     total_amount: net, // số nguyên, = tiền thực thu
   };
 
   return { payload, amount: net, referenceCode: payload.reference_code };
+}
+
+/**
+ * Dựng object buyer gửi SePay từ thông tin khách nhập (einvoice_buyers).
+ * Thiếu / trống → cá nhân "Khách lẻ" (fallbackName) như cũ. Chỉ gửi field có giá trị.
+ * Công ty: name = tên đơn vị, kèm legal_name + tax_code + address nếu có.
+ */
+function buildBuyer(b, fallbackName) {
+  const trim = (v) => (v == null ? '' : String(v).trim());
+  if (!b || (!trim(b.name) && !trim(b.legal_name))) {
+    return { type: 'personal', name: fallbackName };
+  }
+  const type = b.type === 'company' ? 'company' : 'personal';
+  const out = { type, name: trim(b.name) || trim(b.legal_name) || fallbackName };
+  if (type === 'company') {
+    const legal = trim(b.legal_name) || trim(b.name);
+    if (legal) out.legal_name = legal;
+  }
+  for (const key of ['tax_code', 'address', 'email', 'phone']) {
+    const v = trim(b[key]);
+    if (v) out[key] = v;
+  }
+  return out;
 }

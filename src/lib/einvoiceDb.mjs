@@ -89,6 +89,37 @@ export function makeEinvoiceDb(db) {
       }
     },
 
+    // Đọc 1 job theo order_id (xuất ngay: để biết đã xuất chưa, lấy tracking/pdf đã có).
+    async getJob(orderId) {
+      const { data, error } = await db.from('einvoice_jobs')
+        .select('order_id, status, tracking_code, invoice_no, pdf_url')
+        .eq('order_id', orderId).maybeSingle();
+      if (error) throw new Error(`đọc job lỗi: ${error.message}`);
+      return data || null;
+    },
+
+    // Người mua theo yêu cầu khách. Bảng chưa áp migration → trả null (dùng mặc định Khách lẻ).
+    async getBuyer(orderId) {
+      const { data, error } = await db.from('einvoice_buyers')
+        .select('type, name, legal_name, tax_code, address, email, phone')
+        .eq('order_id', orderId).maybeSingle();
+      if (error) return null;
+      return data || null;
+    },
+
+    async upsertBuyer(orderId, b) {
+      const s = (v) => { const t = (v == null ? '' : String(v).trim()); return t || null; };
+      const row = {
+        order_id: orderId,
+        type: b && b.type === 'company' ? 'company' : 'personal',
+        name: s(b && b.name), legal_name: s(b && b.legal_name), tax_code: s(b && b.tax_code),
+        address: s(b && b.address), email: s(b && b.email), phone: s(b && b.phone),
+        updated_at: new Date().toISOString(),
+      };
+      const { error } = await db.from('einvoice_buyers').upsert(row, { onConflict: 'order_id' });
+      if (error) throw new Error(`lưu người mua lỗi: ${error.message}`);
+    },
+
     async listActiveJobs() {
       const { data, error } = await db.from('einvoice_jobs')
         .select('order_id, reference_code, status, tracking_code, attempts, next_check_at')

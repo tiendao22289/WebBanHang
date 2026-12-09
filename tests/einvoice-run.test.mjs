@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runEinvoiceOnce, vnIssuedDate, fullInvoiceNo } from '../src/lib/einvoiceRun.mjs';
+import { runEinvoiceOnce, issueOneNow, vnIssuedDate, fullInvoiceNo } from '../src/lib/einvoiceRun.mjs';
+import { buildEinvoicePayload } from '../src/lib/einvoiceBuild.mjs';
 import { makeCliTransport } from '../src/lib/einvoiceTransport.mjs';
 import { EinvoiceApiError } from '../src/lib/sepayEinvoice.mjs';
 
@@ -9,9 +10,14 @@ const CONFIG = { enabled: true, provider_account_id: 'acc', template_code: '2', 
 function makeDb({ orders = [], jobs = [] }) {
   const map = new Map(jobs.map((j) => [j.order_id, { attempts: 0, next_check_at: null, ...j }]));
   const einv = new Map(); // order_id → einvoice_no ghi lên orders
+  const buyers = new Map(); // order_id → người mua đã lưu (einvoice_buyers)
   return {
     map,
     einv,
+    buyers,
+    async getJob(id) { return map.get(id) || null; },
+    async getBuyer(id) { return buyers.get(id) || null; },
+    async upsertBuyer(id, b) { buyers.set(id, { ...b }); },
     async listOrdersToQueue({ paidBefore = null } = {}) {
       return orders.filter((o) => {
         if (map.has(o.id)) return false;
@@ -258,6 +264,98 @@ test('poll Pending → đặt next_check_at theo retry', async () => {
 test('vnIssuedDate: định dạng Y-m-d H:i:s giờ VN', () => {
   const s = vnIssuedDate(new Date(Date.UTC(2026, 11, 9, 16, 0, 0))); // 16:00 UTC = 23:00 VN
   assert.equal(s, '2026-12-09 23:00:00');
+});
+
+// ───────── buildEinvoicePayload: người mua (buyer) theo yêu cầu khách ─────────
+const BUILD_ARGS = (over = {}) => ({
+  order: { id: 'o1', payment_method: 'cash', amount: 13000 },
+  items: [{ item_name: 'Coca', quantity: 1, unit_price: 13000 }],
+  config: CONFIG, invoiceSeries: 'C26TSE', issuedDate: '2026-12-09 20:00:00', ...over,
+});
+
+test('buyer mặc định (không truyền) → cá nhân Khách lẻ', () => {
+  const { payload } = buildEinvoicePayload(BUILD_ARGS());
+  assert.deepEqual(payload.buyer, { type: 'personal', name: 'Khách lẻ' });
+});
+
+test('buyer cá nhân: ghi đè tên + chỉ gửi field có giá trị', () => {
+  const { payload } = buildEinvoicePayload(BUILD_ARGS({ buyer: { type: 'personal', name: 'Nguyễn Văn A', phone: '0909', tax_code: '', address: '', email: '' } }));
+  assert.equal(payload.buyer.type, 'personal');
+  assert.equal(payload.buyer.name, 'Nguyễn Văn A');
+  assert.equal(payload.buyer.phone, '0909');
+  assert.ok(!('tax_code' in payload.buyer), 'field trống không gửi');
+  assert.ok(!('address' in payload.buyer));
+});
+
+test('buyer công ty: type company + legal_name + tax_code + address', () => {
+  const { payload } = buildEinvoicePayload(BUILD_ARGS({ buyer: { type: 'company', name: 'Công ty ABC', legal_name: 'Công ty ABC', tax_code: '0312345678', address: 'HCM', email: 'a@abc.vn' } }));
+  assert.equal(payload.buyer.type, 'company');
+  assert.equal(payload.buyer.name, 'Công ty ABC');
+  assert.equal(payload.buyer.legal_name, 'Công ty ABC');
+  assert.equal(payload.buyer.tax_code, '0312345678');
+  assert.equal(payload.buyer.address, 'HCM');
+  assert.equal(payload.buyer.email, 'a@abc.vn');
+});
+
+test('buyer rỗng (name trống) → fallback Khách lẻ', () => {
+  const { payload } = buildEinvoicePayload(BUILD_ARGS({ buyer: { type: 'personal', name: '', phone: '' } }));
+  assert.deepEqual(payload.buyer, { type: 'personal', name: 'Khách lẻ' });
+});
+
+// ───────── issueOneNow: xuất ngay 1 đơn (nút ở modal thanh toán) ─────────
+test('issueOneNow: tạo + poll Success → issued, trả pdf + ghi số hiệu + lưu buyer', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  const r = await issueOneNow({ db, transport: okTransport(), config: CONFIG, orderId: 'o1', buyer: { type: 'personal', name: 'Chị B', phone: '0909' }, sleep: async () => {} });
+  assert.equal(r.ok, true);
+  assert.equal(r.status, 'issued');
+  assert.equal(r.invoice_no, '100184');
+  assert.equal(r.pdf_url, 'http://pdf');
+  assert.equal(r.series, '2C26TSE');
+  assert.equal(db.map.get('o1').status, 'issued');
+  assert.equal(db.einv.get('o1'), '2C26TSE-100184');
+  assert.equal(db.buyers.get('o1').name, 'Chị B');
+});
+
+test('issueOneNow: buyer được đưa vào payload gửi SePay', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  let seen = null;
+  const t = okTransport({ createInvoice: async (p) => { seen = p; return { trackingCode: 'trk' }; } });
+  await issueOneNow({ db, transport: t, config: CONFIG, orderId: 'o1', buyer: { type: 'company', name: 'Cty X', tax_code: '0312', address: 'HN' }, sleep: async () => {} });
+  assert.equal(seen.buyer.type, 'company');
+  assert.equal(seen.buyer.tax_code, '0312');
+});
+
+test('issueOneNow: đơn đã issued → trả link cũ, KHÔNG gọi createInvoice (chống xuất 2 lần)', async () => {
+  const db = makeDb({ orders: [ORDER()], jobs: [{ order_id: 'o1', reference_code: 'bk-o1', status: 'issued', invoice_no: '100184', pdf_url: 'http://pdf' }] });
+  let created = 0;
+  const r = await issueOneNow({ db, transport: okTransport({ createInvoice: async () => { created++; return { trackingCode: 'x' }; } }), config: CONFIG, orderId: 'o1', sleep: async () => {} });
+  assert.equal(r.status, 'issued');
+  assert.equal(r.pdf_url, 'http://pdf');
+  assert.equal(created, 0);
+});
+
+test('issueOneNow: tắt → skipped', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  const r = await issueOneNow({ db, transport: okTransport(), config: { ...CONFIG, enabled: false }, orderId: 'o1', sleep: async () => {} });
+  assert.equal(r.status, 'skipped');
+});
+
+test('issueOneNow: poll Failed → failed', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  const r = await issueOneNow({ db, transport: okTransport({ checkCreate: async () => ({ status: 'Failed', invoice: { message: 'CQT từ chối' } }) }), config: CONFIG, orderId: 'o1', sleep: async () => {} });
+  assert.equal(r.ok, false);
+  assert.equal(r.status, 'failed');
+  assert.match(r.error, /CQT từ chối/);
+});
+
+test('cron submitOne dùng buyer đã lưu (einvoice_buyers)', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  await db.upsertBuyer('o1', { type: 'company', name: 'Cty Y', tax_code: '0399', address: 'ĐN' });
+  let seen = null;
+  const t = okTransport({ createInvoice: async (p) => { seen = p; return { trackingCode: 'trk' }; } });
+  await runEinvoiceOnce({ db, transport: t, config: CONFIG });
+  assert.equal(seen.buyer.type, 'company');
+  assert.equal(seen.buyer.tax_code, '0399');
 });
 
 test('CLI transport: dựng đúng lệnh create (stdin JSON)', async () => {

@@ -68,4 +68,39 @@ VALUES ('einvoice', jsonb_build_object(
 ))
 ON CONFLICT (key) DO NOTHING;
 
+-- ============================================================
+--  Thông tin người mua theo yêu cầu khách (xuất hóa đơn ngay lúc đóng bàn).
+--  Một đơn = một người mua (order_id là khóa chính). Nhân viên nhập ở modal
+--  thanh toán; cả đợt chạy tay (xuất ngay) lẫn cron đều đọc bảng này để dựng
+--  buyer thay cho "Khách lẻ". Để trống = dùng mặc định. Chỉ service_role.
+-- ============================================================
+CREATE TABLE IF NOT EXISTS public.einvoice_buyers (
+  order_id    uuid PRIMARY KEY,
+  type        text NOT NULL DEFAULT 'personal'
+              CHECK (type IN ('personal', 'company')),
+  name        text,            -- cá nhân: họ tên; công ty: tên đơn vị
+  legal_name  text,            -- tên pháp lý (công ty)
+  tax_code    text,            -- mã số thuế (bắt buộc với công ty)
+  address     text,
+  email       text,
+  phone       text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE OR REPLACE FUNCTION public.einvoice_buyers_touch()
+RETURNS trigger LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS einvoice_buyers_touch ON public.einvoice_buyers;
+CREATE TRIGGER einvoice_buyers_touch BEFORE UPDATE ON public.einvoice_buyers
+FOR EACH ROW EXECUTE FUNCTION public.einvoice_buyers_touch();
+
+ALTER TABLE public.einvoice_buyers ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.einvoice_buyers FROM anon, authenticated;
+GRANT ALL ON public.einvoice_buyers TO service_role;
+REVOKE ALL ON FUNCTION public.einvoice_buyers_touch() FROM PUBLIC, anon, authenticated;
+
 NOTIFY pgrst, 'reload schema';
