@@ -67,6 +67,22 @@ test('xếp hàng + gửi: job thành submitted có tracking', async () => {
   assert.equal(job.attempts, 1);
 });
 
+test('draft_mode=true → payload is_draft=true (xuất nháp để test)', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  let seen = null;
+  const t = okTransport({ createInvoice: async (payload) => { seen = payload; return { trackingCode: 'trk-1' }; } });
+  await runEinvoiceOnce({ db, transport: t, config: { ...CONFIG, draft_mode: true } });
+  assert.equal(seen.is_draft, true);
+});
+
+test('không có draft_mode (mặc định) → payload is_draft=false (xuất thật)', async () => {
+  const db = makeDb({ orders: [ORDER()] });
+  let seen = null;
+  const t = okTransport({ createInvoice: async (payload) => { seen = payload; return { trackingCode: 'trk-1' }; } });
+  await runEinvoiceOnce({ db, transport: t, config: CONFIG });
+  assert.equal(seen.is_draft, false);
+});
+
 test('poll Success → issued, lưu số HĐ + pdf', async () => {
   const db = makeDb({ orders: [ORDER()], jobs: [{ order_id: 'o1', reference_code: 'bk-o1', status: 'submitted', tracking_code: 'trk-1', attempts: 1 }] });
   const r = await runEinvoiceOnce({ db, transport: okTransport(), config: CONFIG });
