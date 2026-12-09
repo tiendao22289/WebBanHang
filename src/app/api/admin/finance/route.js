@@ -1138,6 +1138,39 @@ export async function POST(request) {
       return NextResponse.json({ ok: true, result, status: after?.status || null, invoiceNo: after?.invoice_no || null, pdfUrl: after?.pdf_url || null, error: after?.error || null }, { headers });
     }
 
+    // Đọc cấu hình hóa đơn điện tử cho trang /admin/settings.
+    if (body.action === 'einvoice_get_config') {
+      const config = await readEinvoiceConfig(db);
+      if (!config) return NextResponse.json({ error: 'Chưa áp migration einvoice_sepay.sql.' }, { status: 503, headers });
+      return NextResponse.json({ ok: true, einvoice: config }, { headers });
+    }
+
+    // Lưu cấu hình hóa đơn điện tử (owner). Chỉ các trường web được phép sửa; gộp lên cấu hình hiện có.
+    // KHÔNG sửa lịch chạy ở đây — lịch nằm trong GitHub Actions cron (einvoice-run.yml), đổi bằng deploy.
+    if (body.action === 'einvoice_set_config') {
+      const cur = await readEinvoiceConfig(db);
+      if (!cur) return NextResponse.json({ error: 'Chưa áp migration einvoice_sepay.sql.' }, { status: 503, headers });
+      const patch = {};
+      if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+      if (typeof body.draft_mode === 'boolean') patch.draft_mode = body.draft_mode;
+      if ('start_date' in body) {
+        const s = body.start_date;
+        if (s === null || s === '') patch.start_date = null;
+        else if (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)) patch.start_date = s;
+        else return NextResponse.json({ error: 'Ngày bắt đầu không hợp lệ (YYYY-MM-DD).' }, { status: 400, headers });
+      }
+      if ('provider_account_id' in body) {
+        const p = body.provider_account_id;
+        if (p === null || p === '') patch.provider_account_id = null;
+        else if (typeof p === 'string' && p.trim()) patch.provider_account_id = p.trim();
+        else return NextResponse.json({ error: 'Tài khoản phát hành không hợp lệ.' }, { status: 400, headers });
+      }
+      if (typeof body.buyer_name === 'string' && body.buyer_name.trim()) patch.buyer_name = body.buyer_name.trim();
+      const next = { ...cur, ...patch };
+      await db.from('finance_settings').upsert({ key: 'einvoice', value: next, updated_at: new Date().toISOString() }, { onConflict: 'key' });
+      return NextResponse.json({ ok: true, einvoice: next }, { headers });
+    }
+
     if (body.action === 'save_item_group' || body.action === 'delete_item_group') {
       const groups = await readItemGroups(db);
       if (groups === null) return NextResponse.json({ error: 'Chưa cài bảng cài đặt sổ thu chi (owner_finance.sql).' }, { status: 503, headers });
