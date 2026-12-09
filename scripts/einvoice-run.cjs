@@ -5,9 +5,11 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 
-// Cờ --final: đợt quét cuối ngày (23:45) — bỏ đệm 5 phút, quét hết đơn còn lại chưa xuất.
+// Cờ --final: đợt quét cuối ngày (23:50) — bỏ đệm 5 phút, quét hết đơn còn lại chưa xuất.
+// Cờ --rollover: đợt chốt 2h sáng — dời đơn sót của ngày cũ sang 00:05 ngày mới rồi quét hết.
 const args = process.argv.slice(2);
 const final = args.includes('--final');
+const rollover = args.includes('--rollover');
 const envFile = args.find(a => !a.startsWith('--')) || 'C:\Tool\SupabaseLocal\production.env';
 const env = Object.fromEntries(fs.readFileSync(envFile, 'utf8').split(/\r?\n/)
   .filter(line => /^[A-Z_][A-Z0-9_]*=/.test(line))
@@ -22,11 +24,11 @@ async function main() {
   const response = await fetch(`http://127.0.0.1:${port}/api/admin/finance`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-finance-report-key': key },
-    body: JSON.stringify({ action: 'einvoice_run', final }),
+    body: JSON.stringify({ action: 'einvoice_run', final, rollover }),
     signal: AbortSignal.timeout(180000),
   });
   const result = await response.json().catch(() => ({}));
-  console.log(`HTTP ${response.status}${final ? ' [final]' : ''} ${JSON.stringify(result)}`);
+  console.log(`HTTP ${response.status}${final ? ' [final]' : ''}${rollover ? ' [rollover]' : ''} ${JSON.stringify(result)}`);
   if (!response.ok) throw new Error('Web không nhận yêu cầu xuất hóa đơn.');
   // Hóa đơn lỗi / còn treo: trang Sổ thu chi đã hiện lý do + nút xuất lại, không làm đỏ workflow mỗi giờ.
 }

@@ -48,6 +48,40 @@ export function makeEinvoiceDb(db) {
         }));
     },
 
+    // Đợt chốt 2h sáng: dời đơn "sót" của ngày cũ (tạo TRƯỚC đầu ngày mới dayStartIso)
+    // sang mốc đầu ngày mới newStamp — đặt created_at + paid_at = newStamp — để gộp vào
+    // hóa đơn ngày mới (khách ngồi qua nửa đêm). Chỉ đơn đủ điều kiện xuất, chưa có job.
+    // Đơn chưa thanh toán (status khác paid/completed) không bị đụng tới. Trả số đơn đã dời.
+    async rolloverStragglers({ startDate, dayStartIso, newStamp }) {
+      let q = db.from('orders')
+        .select('id, total_amount')
+        .in('status', ['paid', 'completed'])
+        .in('payment_method', ['cash', 'transfer'])
+        .or('is_hidden_from_stats.is.null,is_hidden_from_stats.eq.false')
+        .neq('customer_phone', 'BAO_BEP')
+        .lt('created_at', dayStartIso)
+        .order('created_at', { ascending: true })
+        .limit(500);
+      if (startDate) q = q.gte('created_at', `${startDate}T00:00:00+07:00`);
+      const { data: orders, error } = await q;
+      if (error) throw new Error(`đọc orders (rollover) lỗi: ${error.message}`);
+      if (!orders || orders.length === 0) return { moved: 0 };
+
+      const ids = orders.map((o) => o.id);
+      const { data: jobs, error: je } = await db.from('einvoice_jobs').select('order_id').in('order_id', ids);
+      if (je) throw new Error(`đọc einvoice_jobs (rollover) lỗi: ${je.message}`);
+      const has = new Set((jobs || []).map((j) => j.order_id));
+
+      const targets = orders.filter((o) => !has.has(o.id) && Math.round(Number(o.total_amount)) > 0);
+      let moved = 0;
+      for (const o of targets) {
+        const { error: ue } = await db.from('orders').update({ created_at: newStamp, paid_at: newStamp }).eq('id', o.id);
+        if (ue) throw new Error(`dời ngày đơn ${o.id} lỗi: ${ue.message}`);
+        moved++;
+      }
+      return { moved };
+    },
+
     async insertJob(job) {
       const { error } = await db.from('einvoice_jobs').insert({ ...job, status: 'queued' });
       if (error && !DUP.test(`${error.message || ''} ${error.code || ''}`)) {
