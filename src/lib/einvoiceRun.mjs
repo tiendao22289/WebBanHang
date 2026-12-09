@@ -109,6 +109,120 @@ export async function runEinvoiceOnce({ db, transport, config, now = new Date(),
   return result;
 }
 
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Xuất hóa đơn NGAY cho một đơn (nút "Xuất hóa đơn điện tử" lúc đóng bàn): dựng payload với
+ * buyer khách nhập → tạo → poll tới khi ra số + link PDF (hoặc hết giờ). Tạo job 'einvoice_jobs'
+ * để cron KHÔNG xuất lần 2, và ghi số hiệu lên orders (markOrderIssued). Tôn trọng draft_mode.
+ *
+ * @returns {{ ok, status, order_id, invoice_no?, series?, full_no?, pdf_url?, is_draft?, error?, skipped? }}
+ *   status: 'issued' | 'failed' | 'pending' (còn chờ, cron poll tiếp) | 'skipped'.
+ */
+export async function issueOneNow({
+  db, transport, config, orderId, buyer = null, now = new Date(),
+  maxPollMs = 15000, pollStepMs = 2000, sleep = defaultSleep, log = () => {},
+}) {
+  if (!config || !config.enabled) return { ok: false, status: 'skipped', order_id: orderId, skipped: 'disabled' };
+  if (!config.provider_account_id) return { ok: false, status: 'skipped', order_id: orderId, skipped: 'no_provider_account' };
+
+  // Đã xuất rồi → trả lại luôn link cũ, không xuất 2 lần.
+  const existing = db.getJob ? await db.getJob(orderId) : null;
+  if (existing && existing.status === 'issued') {
+    return { ok: true, status: 'issued', order_id: orderId, invoice_no: existing.invoice_no || null, pdf_url: existing.pdf_url || null };
+  }
+
+  // Lưu người mua (để cả cron dùng lại nếu bước poll chưa xong).
+  if (buyer && db.upsertBuyer) {
+    try { await db.upsertBuyer(orderId, buyer); } catch (e) { log('upsertBuyer', e?.message); }
+  }
+  const effBuyer = buyer || (db.getBuyer ? await db.getBuyer(orderId) : null);
+
+  const data = await db.getOrderForInvoice(orderId);
+  if (!data || !data.order) return { ok: false, status: 'failed', order_id: orderId, error: 'Không còn đơn để xuất' };
+
+  let series;
+  try { series = await transport.getInvoiceSeries(config.provider_account_id, config.template_code || '2'); }
+  catch (e) { return { ok: false, status: 'failed', order_id: orderId, error: `Lấy ký hiệu lỗi: ${e.message}` }; }
+
+  const issuedDate = vnIssuedDate(now);
+  let payload;
+  try {
+    ({ payload } = buildEinvoicePayload({
+      order: data.order, items: data.items, config, invoiceSeries: series, issuedDate,
+      isDraft: config.draft_mode === true, buyer: effBuyer,
+    }));
+  } catch (e) {
+    if (e instanceof EinvoiceBuildError) return { ok: false, status: 'failed', order_id: orderId, error: e.message };
+    throw e;
+  }
+
+  // Tạo job 'queued' trước — order_id là khóa chính nên cron sẽ bỏ qua đơn này.
+  const businessDate = new Date(now.getTime() + 7 * 3600000).toISOString().slice(0, 10);
+  try {
+    await db.insertJob({
+      order_id: orderId, reference_code: `bk-${orderId}`,
+      business_date: businessDate, amount: data.order.amount, payment_method: data.order.payment_method,
+    });
+  } catch (e) { log('insertJob', e?.message); }
+
+  // Gửi tạo hóa đơn.
+  let trackingCode;
+  try { ({ trackingCode } = await transport.createInvoice(payload)); }
+  catch (e) {
+    const api = e instanceof EinvoiceApiError ? e : null;
+    // Đã tồn tại cho reference_code này → coi như đã gửi, để cron poll tiếp.
+    if (api && (api.code === 'EINVOICE_DOCUMENT_EXISTED' || api.status === 409)) {
+      await db.updateJob(orderId, { status: 'submitted', error: null, next_check_at: new Date().toISOString() });
+      return { ok: false, status: 'pending', order_id: orderId };
+    }
+    await db.updateJob(orderId, { status: 'failed', error: `Tạo hóa đơn lỗi: ${e.message}`, next_check_at: null });
+    return { ok: false, status: 'failed', order_id: orderId, error: e.message };
+  }
+  await db.updateJob(orderId, { status: 'submitted', tracking_code: trackingCode, error: null, attempts: 1, next_check_at: null });
+
+  // Poll tới khi Success / Failed hoặc hết giờ (còn pending thì để cron poll tiếp).
+  const deadline = Date.now() + Math.max(0, maxPollMs);
+  for (;;) {
+    let res;
+    try { res = await transport.checkCreate(trackingCode); }
+    catch (e) {
+      if (Date.now() >= deadline) {
+        await db.updateJob(orderId, { next_check_at: new Date().toISOString() });
+        return { ok: false, status: 'pending', order_id: orderId, error: `Poll lỗi: ${e.message}` };
+      }
+      await sleep(pollStepMs); continue;
+    }
+    if (res.status === 'Success') {
+      const inv = res.invoice || {};
+      const fullNo = fullInvoiceNo(inv);
+      await db.updateJob(orderId, {
+        status: 'issued', invoice_no: inv.invoice_number || null, pdf_url: inv.pdf_url || null,
+        issued_date: inv.issued_date || null, error: null, next_check_at: null,
+      });
+      if (fullNo && db.markOrderIssued) {
+        try { await db.markOrderIssued(orderId, fullNo); } catch (e) { log('markOrderIssued', e?.message); }
+      }
+      const seriesLabel = inv.invoice_series ? `${inv.document_type != null ? inv.document_type : ''}${inv.invoice_series}` : null;
+      return {
+        ok: true, status: 'issued', order_id: orderId,
+        invoice_no: inv.invoice_number || null, series: seriesLabel, full_no: fullNo,
+        pdf_url: inv.pdf_url || null, is_draft: config.draft_mode === true,
+      };
+    }
+    if (res.status === 'Failed') {
+      const msg = res.invoice?.message || res.message || 'SePay trả Failed';
+      await db.updateJob(orderId, { status: 'failed', error: msg, next_check_at: null });
+      return { ok: false, status: 'failed', order_id: orderId, error: msg };
+    }
+    if (Date.now() >= deadline) {
+      await db.updateJob(orderId, { next_check_at: new Date().toISOString() });
+      return { ok: false, status: 'pending', order_id: orderId };
+    }
+    await sleep(pollStepMs);
+  }
+}
+
 function isDue(job, now) {
   if (job.status === 'queued' || job.status === 'submitted') {
     return !job.next_check_at || new Date(job.next_check_at) <= now;
@@ -127,7 +241,9 @@ async function submitOne({ db, transport, config, job, series, issuedDate, resul
   try {
     // draft_mode (finance_settings.einvoice.draft_mode = true) → xuất NHÁP để test trên prod,
     // không phát hành/không gửi thuế. Thiếu / false → xuất thật (is_draft=false). Mặc định thật.
-    ({ payload } = buildEinvoicePayload({ order: data.order, items: data.items, config, invoiceSeries: series, issuedDate, isDraft: config.draft_mode === true }));
+    // buyer: thông tin khách nhập lúc đóng bàn (nếu có) — cả cron cũng dùng đúng người mua.
+    const buyer = db.getBuyer ? await db.getBuyer(job.order_id) : null;
+    ({ payload } = buildEinvoicePayload({ order: data.order, items: data.items, config, invoiceSeries: series, issuedDate, isDraft: config.draft_mode === true, buyer }));
   } catch (e) {
     if (e instanceof EinvoiceBuildError) {
       await db.updateJob(job.order_id, { status: 'failed', error: `Dựng hóa đơn lỗi: ${e.message}`, next_check_at: null });

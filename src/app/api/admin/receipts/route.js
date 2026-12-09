@@ -37,6 +37,9 @@ import { issueNextVisitVoucher, sendVoucherZalo, voucherPayProblem } from '@/lib
 import { voucherValueText } from '@/lib/voucher.mjs';
 import { sendOaText } from '@/lib/zaloOa';
 import { qrTableLabel } from '@/lib/qrTableLabel.mjs';
+import { makeEinvoiceDb } from '@/lib/einvoiceDb.mjs';
+import { makeTransport } from '@/lib/einvoiceTransport.mjs';
+import { issueOneNow } from '@/lib/einvoiceRun.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -108,6 +111,31 @@ async function activeAccounts(db) {
   return (data || []).filter(a => a.is_active).map(a => ({
     id: a.id, name: [a.bank_name, a.account_name].filter(Boolean).join(' · ') || 'Tài khoản', last4: String(a.account_number || '').slice(-4),
   }));
+}
+
+// Cài đặt hóa đơn điện tử (finance_settings key 'einvoice'); null nếu chưa áp migration.
+async function readEinvoiceConfig(db) {
+  const { data, error } = await db.from('finance_settings').select('value').eq('key', 'einvoice').maybeSingle();
+  if (error) return null;
+  return data?.value || null;
+}
+
+// Chuẩn hóa thông tin người mua khách nhập ở modal thanh toán. Trả { buyer } hoặc { error }.
+// Cá nhân cần họ tên; công ty cần tên đơn vị + mã số thuế.
+function sanitizeBuyer(raw) {
+  if (!raw || typeof raw !== 'object') return { error: 'Thiếu thông tin người mua.' };
+  const type = raw.type === 'company' ? 'company' : 'personal';
+  const s = (v) => (typeof v === 'string' ? v.trim() : '');
+  const buyer = {
+    type, name: s(raw.name), legal_name: s(raw.legal_name), tax_code: s(raw.tax_code),
+    address: s(raw.address), email: s(raw.email), phone: s(raw.phone),
+  };
+  if (type === 'personal' && !buyer.name) return { error: 'Cá nhân cần nhập họ tên.' };
+  if (type === 'company') {
+    if (!buyer.name && !buyer.legal_name) return { error: 'Công ty cần nhập tên đơn vị.' };
+    if (!buyer.tax_code) return { error: 'Công ty cần nhập mã số thuế.' };
+  }
+  return { buyer };
 }
 
 export async function GET(request) {
@@ -345,6 +373,37 @@ export async function POST(request) {
         await removeReceiptImages(db, [path]);
       }
       return NextResponse.json({ ok: true, photoSaved, ...(nextVoucher ? { nextVoucher } : {}) }, { headers });
+    }
+
+    // Xuất hóa đơn điện tử NGAY cho (các) đơn vừa đóng bàn, theo yêu cầu khách. order_ids = danh sách
+    // order (bình thường đã gộp còn 1). buyer = JSON người mua. Trả link PDF để nhân viên tự gửi khách.
+    // Tạo einvoice_jobs + ghi số hiệu lên orders → cron không xuất lần 2. Tôn trọng draft_mode.
+    if (action === 'einvoice_issue') {
+      const orderIds = String(form.get('order_ids') || '').split(',').map(s => s.trim()).filter(id => UUID.test(id));
+      if (orderIds.length === 0) return fail('Thiếu mã đơn để xuất hóa đơn.');
+      let buyerRaw = null;
+      try { buyerRaw = JSON.parse(String(form.get('buyer') || 'null')); } catch { return fail('Thông tin người mua không hợp lệ.'); }
+      const { buyer, error: buyerErr } = sanitizeBuyer(buyerRaw);
+      if (buyerErr) return fail(buyerErr);
+
+      const config = await readEinvoiceConfig(db);
+      if (!config) return fail('Chưa áp migration einvoice_sepay.sql.', 503);
+      if (!config.enabled) return fail('Hóa đơn điện tử đang tắt.');
+      if (!config.provider_account_id) return fail('Chưa cấu hình tài khoản phát hành hóa đơn.');
+
+      const edb = makeEinvoiceDb(db);
+      const transport = makeTransport();
+      const results = [];
+      for (const orderId of orderIds) {
+        try {
+          const r = await issueOneNow({ db: edb, transport, config, orderId, buyer, log: (...a) => console.error('[einvoice issue]', ...a) });
+          results.push(r);
+        } catch (e) {
+          console.error('[receipts] einvoice_issue', orderId, e);
+          results.push({ ok: false, status: 'error', order_id: orderId, error: e?.message || 'Lỗi xuất hóa đơn' });
+        }
+      }
+      return NextResponse.json({ ok: true, draft_mode: config.draft_mode === true, results }, { headers });
     }
 
     if (action === 'delete_paper') {

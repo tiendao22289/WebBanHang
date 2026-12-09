@@ -434,7 +434,12 @@ export default function TablesPage() {
   const [payProof, setPayProof] = useState(null);
   // Tiền mặt: số tiền khách đưa ở màn Thanh toán (để báo tiền thối).
   const [cashGiven, setCashGiven] = useState('');
-  useEffect(() => { setCashGiven(''); }, [confirmPayment?.table?.id]);
+  // Xuất hóa đơn điện tử theo yêu cầu khách (checkbox ở modal Thanh toán).
+  const [wantInvoice, setWantInvoice] = useState(false);        // đã tick xuất hóa đơn
+  const [invoiceBuyer, setInvoiceBuyer] = useState(null);       // người mua đã lưu { type, name, legal_name, tax_code, address, email, phone }
+  const [buyerModal, setBuyerModal] = useState(null);           // form đang nhập (null = đóng)
+  const [invoiceResult, setInvoiceResult] = useState(null);     // { loading, results, error, draft } sau khi xuất
+  useEffect(() => { setCashGiven(''); setWantInvoice(false); setInvoiceBuyer(null); setBuyerModal(null); }, [confirmPayment?.table?.id]);
   const [payingHostId, setPayingHostId] = useState(null); // để làm mờ & khoá nút khi đang xử lý
   // Có bản mới thì tab tự tải lại (admin/layout.js) — nhưng không khi còn món nháp chưa gửi ở bất kỳ bàn nào,
   // hay đang gửi món / thanh toán / đóng bàn.
@@ -1420,7 +1425,8 @@ export default function TablesPage() {
       }
 
       const proof = { table, paymentMethod, shouldHideStats, accountId, code: paymentMethod === 'transfer' ? transactionCode : null,
-        snapshot, given: extra.given, onDone: extra.onDone };
+        snapshot, given: extra.given, onDone: extra.onDone,
+        wantInvoice: extra.wantInvoice === true, invoiceBuyer: extra.invoiceBuyer || null };
       if (paymentMethod === 'cash') settleNow = proof;
       else setPayProof(proof);
     } catch (error) {
@@ -1478,6 +1484,8 @@ export default function TablesPage() {
       setSelectedTable(null);
       fetchTables(snapshot.groupTableIds);
       proof.onDone?.();
+      // Xuất hóa đơn điện tử theo yêu cầu khách (sau khi đã đóng bàn xong) — không chặn, mở modal hiện link.
+      if (proof.wantInvoice) issueEinvoiceForOrders(snapshot.bills.map(o => o.id), proof.invoiceBuyer);
       if (blob && !result.photoSaved) Swal.fire('Đã đóng bàn', 'Bàn đã thanh toán xong nhưng chưa lưu được ảnh. Báo chủ quán thêm ảnh ở Sổ thu chi.', 'warning');
       else if (result.nextVoucher) {
         // Máy vừa tặng mã "hẹn lần sau" → nhân viên báo khách một câu.
@@ -1525,6 +1533,40 @@ export default function TablesPage() {
     if (!items || items.length === 0) return false;
     setPriceFixModal({ items: items.map(it => ({ ...it, price: '' })) });
     return true;
+  }
+
+  // Gọi máy chủ xuất hóa đơn điện tử ngay cho các đơn vừa đóng bàn → mở modal hiện link PDF để nhân
+  // viên tự copy gửi khách. Bàn đã đóng rồi: lỗi ở đây KHÔNG ảnh hưởng việc thanh toán.
+  async function issueEinvoiceForOrders(orderIds, buyer) {
+    const ids = (orderIds || []).filter(Boolean);
+    if (ids.length === 0) return;
+    setInvoiceResult({ loading: true, results: null, error: null, draft: false });
+    try {
+      const form = new FormData();
+      form.set('action', 'einvoice_issue');
+      form.set('order_ids', ids.join(','));
+      form.set('buyer', JSON.stringify(buyer || {}));
+      const response = await fetchWithTimeout('/api/admin/receipts', { method: 'POST', body: form, cache: 'no-store' });
+      const data = await response.json().catch(() => ({}));
+      if (response.status === 401) window.dispatchEvent(new Event('staff-session-expired'));
+      if (!response.ok) {
+        setInvoiceResult({ loading: false, results: null, draft: false, error: data.error || 'Không xuất được hóa đơn.' });
+        return;
+      }
+      setInvoiceResult({ loading: false, results: Array.isArray(data.results) ? data.results : [], draft: !!data.draft_mode, error: null });
+    } catch (error) {
+      console.error('[einvoice issue]', error);
+      setInvoiceResult({ loading: false, results: null, draft: false, error: error?.message || 'Không gọi được máy chủ.' });
+    }
+  }
+
+  // Khởi tạo form thông tin người mua (từ buyer đã lưu hoặc rỗng).
+  function makeBuyerDraft(b) {
+    return {
+      type: b?.type === 'company' ? 'company' : 'personal',
+      name: b?.name || '', legal_name: b?.legal_name || '', tax_code: b?.tax_code || '',
+      address: b?.address || '', email: b?.email || '', phone: b?.phone || '',
+    };
   }
 
   async function refreshOrderTotalFromItems(orderId) {
@@ -7385,8 +7427,9 @@ export default function TablesPage() {
                   const ready = !!result?.change || result?.change === 0;
                   const confirmCash = () => {
                     if (payingHostId || !ready) return;
+                    if (wantInvoice && !invoiceBuyer) { setBuyerModal(makeBuyerDraft(invoiceBuyer)); return; }
                     const table = confirmPayment.table;
-                    completeTable(table, 'cash', false, total, null, { given, onDone: () => {
+                    completeTable(table, 'cash', false, total, null, { given, wantInvoice, invoiceBuyer, onDone: () => {
                       setConfirmPayment(null);
                       setSelectedTable(null);
                       setDesktopView('tables');
@@ -7453,11 +7496,220 @@ export default function TablesPage() {
                   </div>
                 </div>
 
+                {/* Xuất hóa đơn điện tử theo yêu cầu khách */}
+                <div style={{ border: `1.5px solid ${wantInvoice ? '#a78bfa' : '#e5e7eb'}`, background: wantInvoice ? '#faf5ff' : '#fff', borderRadius: 14, padding: '12px 14px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={wantInvoice}
+                      onChange={e => {
+                        const on = e.target.checked;
+                        setWantInvoice(on);
+                        if (on && !invoiceBuyer) setBuyerModal(makeBuyerDraft(null));
+                      }}
+                      style={{ width: 20, height: 20, accentColor: '#7c3aed', cursor: 'pointer' }}
+                    />
+                    <span style={{ fontSize: '1rem', fontWeight: 700, color: '#6d28d9' }}>🧾 Xuất hóa đơn điện tử</span>
+                  </label>
+                  {wantInvoice && (
+                    <div style={{ marginTop: 10 }}>
+                      {invoiceBuyer ? (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, background: 'white', border: '1px solid #ddd6fe', borderRadius: 10, padding: '8px 12px' }}>
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {invoiceBuyer.type === 'company' ? '🏢 ' : '👤 '}{invoiceBuyer.name || invoiceBuyer.legal_name}
+                            </div>
+                            <div style={{ fontSize: '0.78rem', color: '#6b7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {invoiceBuyer.tax_code ? `MST ${invoiceBuyer.tax_code}` : (invoiceBuyer.phone || invoiceBuyer.email || 'Cá nhân')}
+                            </div>
+                          </div>
+                          <button type="button" onClick={() => setBuyerModal(makeBuyerDraft(invoiceBuyer))}
+                            style={{ flexShrink: 0, padding: '6px 12px', borderRadius: 999, border: '1px solid #c4b5fd', background: 'white', color: '#6d28d9', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                            Sửa
+                          </button>
+                        </div>
+                      ) : (
+                        <button type="button" onClick={() => setBuyerModal(makeBuyerDraft(null))}
+                          style={{ width: '100%', padding: '9px', borderRadius: 10, border: '1px dashed #c4b5fd', background: 'white', color: '#7c3aed', fontWeight: 700, fontSize: '0.88rem', cursor: 'pointer' }}>
+                          ✏️ Nhập thông tin khách xuất hóa đơn
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
               </div>
             </div>
           </div>
         )
       }
+
+      {/* ── Modal nhập thông tin người mua (xuất hóa đơn điện tử) ── */}
+      {buyerModal && (() => {
+        const d = buyerModal;
+        const isCompany = d.type === 'company';
+        const set = (k, v) => setBuyerModal(prev => ({ ...prev, [k]: v }));
+        const nameOk = d.name.trim().length > 0;
+        const canSave = isCompany ? (nameOk && d.tax_code.trim() && d.address.trim()) : nameOk;
+        const inputStyle = { width: '100%', boxSizing: 'border-box', padding: '10px 12px', borderRadius: 10, border: '1.5px solid #ddd', fontSize: '0.95rem', color: '#0f172a', background: 'white', outline: 'none' };
+        const labelStyle = { fontSize: '0.8rem', fontWeight: 700, color: '#374151', marginBottom: 4, display: 'block' };
+        const typeBtn = (val, text) => (
+          <button type="button" onClick={() => set('type', val)}
+            style={{ flex: 1, padding: '9px', borderRadius: 10, border: `1.5px solid ${d.type === val ? '#7c3aed' : '#e5e7eb'}`, background: d.type === val ? '#7c3aed' : 'white', color: d.type === val ? 'white' : '#374151', fontWeight: 700, fontSize: '0.9rem', cursor: 'pointer' }}>
+            {text}
+          </button>
+        );
+        return (
+          <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 10001, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+            onClick={() => { setBuyerModal(null); if (!invoiceBuyer) setWantInvoice(false); }}>
+            <div style={{ background: 'white', borderRadius: 18, boxShadow: '0 24px 64px rgba(0,0,0,0.25)', width: '100%', maxWidth: 420, maxHeight: '90vh', overflowY: 'auto', padding: 20 }}
+              onClick={e => e.stopPropagation()}>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#111827', marginBottom: 4 }}>🧾 Thông tin xuất hóa đơn</div>
+              <div style={{ fontSize: '0.82rem', color: '#6b7280', marginBottom: 14 }}>Nhập thông tin khách cần ghi trên hóa đơn.</div>
+
+              <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+                {typeBtn('personal', '👤 Cá nhân')}
+                {typeBtn('company', '🏢 Công ty')}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div>
+                  <label style={labelStyle}>{isCompany ? 'Tên công ty *' : 'Họ tên *'}</label>
+                  <input style={inputStyle} value={d.name} onChange={e => set('name', e.target.value)} placeholder={isCompany ? 'VD: Công ty TNHH ABC' : 'VD: Nguyễn Văn A'} />
+                </div>
+                {isCompany && (
+                  <>
+                    <div>
+                      <label style={labelStyle}>Mã số thuế *</label>
+                      <input style={inputStyle} inputMode="numeric" value={d.tax_code} onChange={e => set('tax_code', e.target.value)} placeholder="VD: 0312345678" />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Địa chỉ *</label>
+                      <input style={inputStyle} value={d.address} onChange={e => set('address', e.target.value)} placeholder="Địa chỉ công ty" />
+                    </div>
+                    <div>
+                      <label style={labelStyle}>Email</label>
+                      <input style={inputStyle} type="email" value={d.email} onChange={e => set('email', e.target.value)} placeholder="Email nhận hóa đơn (nếu có)" />
+                    </div>
+                  </>
+                )}
+                {!isCompany && (
+                  <div>
+                    <label style={labelStyle}>Mã số thuế (nếu có)</label>
+                    <input style={inputStyle} inputMode="numeric" value={d.tax_code} onChange={e => set('tax_code', e.target.value)} placeholder="Để trống nếu không có" />
+                  </div>
+                )}
+                <div>
+                  <label style={labelStyle}>Số điện thoại</label>
+                  <input style={inputStyle} inputMode="numeric" value={d.phone} onChange={e => set('phone', e.target.value)} placeholder="Để trống nếu không có" />
+                </div>
+                {!isCompany && (
+                  <div>
+                    <label style={labelStyle}>Địa chỉ</label>
+                    <input style={inputStyle} value={d.address} onChange={e => set('address', e.target.value)} placeholder="Để trống nếu không có" />
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
+                <button type="button" onClick={() => { setBuyerModal(null); if (!invoiceBuyer) setWantInvoice(false); }}
+                  style={{ flex: 1, padding: '12px', borderRadius: 10, border: '1.5px solid #e5e7eb', background: 'white', color: '#374151', fontWeight: 700, fontSize: '0.95rem', cursor: 'pointer' }}>
+                  Hủy
+                </button>
+                <button type="button" disabled={!canSave}
+                  onClick={() => {
+                    const clean = {
+                      type: d.type,
+                      name: d.name.trim(),
+                      legal_name: isCompany ? d.name.trim() : '',
+                      tax_code: d.tax_code.trim(),
+                      address: d.address.trim(),
+                      email: d.email.trim(),
+                      phone: d.phone.trim(),
+                    };
+                    setInvoiceBuyer(clean);
+                    setWantInvoice(true);
+                    setBuyerModal(null);
+                  }}
+                  style={{ flex: 1, padding: '12px', borderRadius: 10, border: 'none', background: canSave ? '#7c3aed' : '#ddd6fe', color: 'white', fontWeight: 800, fontSize: '0.95rem', cursor: canSave ? 'pointer' : 'not-allowed' }}>
+                  💾 Lưu
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ── Modal kết quả xuất hóa đơn (link PDF để copy gửi khách) ── */}
+      {invoiceResult && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', zIndex: 10002, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}
+          onClick={() => { if (!invoiceResult.loading) setInvoiceResult(null); }}>
+          <div style={{ background: 'white', borderRadius: 18, boxShadow: '0 24px 64px rgba(0,0,0,0.25)', width: '100%', maxWidth: 440, maxHeight: '90vh', overflowY: 'auto', padding: 22 }}
+            onClick={e => e.stopPropagation()}>
+            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#111827', marginBottom: 14 }}>🧾 Hóa đơn điện tử</div>
+            {invoiceResult.loading ? (
+              <div style={{ textAlign: 'center', padding: '24px 0', color: '#6b7280' }}>
+                <div style={{ fontSize: '1.6rem', marginBottom: 8 }}>⏳</div>
+                Đang xuất hóa đơn, vui lòng đợi...
+              </div>
+            ) : invoiceResult.error ? (
+              <div style={{ padding: '14px', borderRadius: 12, background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontWeight: 600 }}>
+                {invoiceResult.error}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {invoiceResult.draft && (
+                  <div style={{ padding: '8px 12px', borderRadius: 10, background: '#fffbeb', border: '1px solid #fde68a', color: '#b45309', fontSize: '0.85rem', fontWeight: 600 }}>
+                    ⚠️ Đang ở chế độ NHÁP — hóa đơn chưa phát hành chính thức.
+                  </div>
+                )}
+                {(invoiceResult.results || []).map((r, i) => (
+                  <div key={r.order_id || i} style={{ padding: 14, borderRadius: 12, border: `1px solid ${r.status === 'issued' ? '#bbf7d0' : r.status === 'pending' ? '#fde68a' : '#fecaca'}`, background: r.status === 'issued' ? '#f0fdf4' : r.status === 'pending' ? '#fffbeb' : '#fef2f2' }}>
+                    {r.status === 'issued' ? (
+                      <>
+                        <div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#15803d', marginBottom: 6 }}>
+                          ✅ Đã xuất{r.series && r.invoice_no ? ` · ${r.series}-${r.invoice_no}` : r.invoice_no ? ` · ${r.invoice_no}` : ''}
+                        </div>
+                        {r.pdf_url ? (
+                          <div style={{ display: 'flex', gap: 8 }}>
+                            <input readOnly value={r.pdf_url} onFocus={e => e.target.select()}
+                              style={{ flex: 1, minWidth: 0, padding: '8px 10px', borderRadius: 8, border: '1px solid #bbf7d0', background: 'white', fontSize: '0.8rem', color: '#374151' }} />
+                            <button type="button" onClick={() => {
+                              navigator.clipboard?.writeText(r.pdf_url).then(
+                                () => Swal.fire({ icon: 'success', title: 'Đã copy link', timer: 1500, showConfirmButton: false, position: 'top-end', toast: true, background: '#16a34a', color: '#fff', iconColor: '#fff' }),
+                                () => {},
+                              );
+                            }}
+                              style={{ flexShrink: 0, padding: '8px 14px', borderRadius: 8, border: 'none', background: '#16a34a', color: 'white', fontWeight: 700, fontSize: '0.85rem', cursor: 'pointer' }}>
+                              📋 Copy
+                            </button>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '0.82rem', color: '#6b7280' }}>Hóa đơn đã xuất nhưng chưa có link PDF — kiểm tra lại ở Thống kê sau ít phút.</div>
+                        )}
+                      </>
+                    ) : r.status === 'pending' ? (
+                      <div style={{ fontSize: '0.88rem', color: '#b45309', fontWeight: 600 }}>
+                        ⏳ Đang xử lý — hệ thống sẽ tự hoàn tất, xem lại link ở trang Thống kê.
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: '0.88rem', color: '#b91c1c', fontWeight: 600 }}>
+                        ❌ Chưa xuất được{r.error ? `: ${r.error}` : '.'}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {!invoiceResult.loading && (
+              <button type="button" onClick={() => setInvoiceResult(null)}
+                style={{ width: '100%', marginTop: 18, padding: '12px', borderRadius: 10, border: 'none', background: '#374151', color: 'white', fontWeight: 800, fontSize: '0.95rem', cursor: 'pointer' }}>
+                Đóng
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* ── QR Transfer Payment Modal ── */}
       {
@@ -7521,9 +7773,10 @@ export default function TablesPage() {
                   disabled={!qrAccount || !!payingHostId}
                   onClick={() => {
                     if (!qrAccount || payingHostId) return;
+                    if (wantInvoice && !invoiceBuyer) { setBuyerModal(makeBuyerDraft(invoiceBuyer)); return; }
                     const { table, total } = paymentModal;
                     // Kiểm tra bill rồi mở camera; chụp màn hình CK của khách xong mới đóng bàn.
-                    completeTable(table, 'transfer', qrAccount.shouldHideStats, total, qrAccount.id, { onDone: () => {
+                    completeTable(table, 'transfer', qrAccount.shouldHideStats, total, qrAccount.id, { wantInvoice, invoiceBuyer, onDone: () => {
                       setPaymentModal(null);
                       setConfirmPayment(null);
                       setTransactionCode(null);
