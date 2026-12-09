@@ -17,7 +17,7 @@ const BANKS = [
 const EMPTY_FORM = { account_name: '', bank_name: 'Vietcombank', account_number: '', daily_limit: '5000000', sort_order: '0', is_visible: false };
 
 // Các nhóm của trang Cài đặt.
-const SETTINGS_GROUPS = [['pay', '💳 Thanh toán'], ['promo', '🎁 Khuyến mãi khách'], ['print', '🖨️ Máy in & QR'], ['shop', '🏠 Quán & báo cáo']];
+const SETTINGS_GROUPS = [['pay', '💳 Thanh toán'], ['promo', '🎁 Khuyến mãi khách'], ['print', '🖨️ Máy in & QR'], ['shop', '🏠 Quán & báo cáo'], ['einvoice', '🧾 Hóa đơn điện tử']];
 
 export default function SettingsPage() {
   const [accounts, setAccounts] = useState([]);
@@ -38,6 +38,48 @@ export default function SettingsPage() {
   const shown = key => ({ display: group === key ? 'block' : 'none' });
   const [secretAccounts, setSecretAccounts] = useState([]);
   const [quotaSummary, setQuotaSummary] = useState(null);
+
+  // ── Cấu hình hóa đơn điện tử (finance_settings key 'einvoice') ──
+  // Ghi qua server (owner, service_role) vì điều khiển xuất hóa đơn THẬT; không ghi từ client.
+  const [einvCfg, setEinvCfg] = useState(null);     // null = chưa tải; {} nếu lỗi
+  const [einvLoading, setEinvLoading] = useState(false);
+  const [einvSaving, setEinvSaving] = useState(false);
+  const [einvMsg, setEinvMsg] = useState('');
+  const setEinv = (k, v) => setEinvCfg(prev => ({ ...prev, [k]: v }));
+  useEffect(() => {
+    if (group !== 'einvoice' || einvCfg !== null) return;
+    (async () => {
+      setEinvLoading(true); setEinvMsg('');
+      try {
+        const r = await fetch('/api/admin/finance', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'einvoice_get_config' }) });
+        const p = await r.json().catch(() => ({}));
+        if (r.ok && p.einvoice) setEinvCfg(p.einvoice);
+        else { setEinvCfg({}); setEinvMsg(p.error || 'Không tải được cấu hình.'); }
+      } catch (e) { setEinvCfg({}); setEinvMsg('Lỗi tải: ' + e.message); }
+      setEinvLoading(false);
+    })();
+  }, [group, einvCfg]);
+  async function saveEinvoiceConfig() {
+    if (!einvCfg) return;
+    setEinvSaving(true); setEinvMsg('');
+    try {
+      const r = await fetch('/api/admin/finance', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'einvoice_set_config',
+          enabled: !!einvCfg.enabled,
+          draft_mode: !!einvCfg.draft_mode,
+          start_date: einvCfg.start_date || null,
+          provider_account_id: einvCfg.provider_account_id || null,
+          buyer_name: einvCfg.buyer_name || '',
+        }),
+      });
+      const p = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(p.error || 'Lưu thất bại.');
+      setEinvCfg(p.einvoice); setEinvMsg('✅ Đã lưu cấu hình hóa đơn điện tử.');
+    } catch (e) { setEinvMsg('❌ ' + e.message); }
+    setEinvSaving(false);
+  }
 
   // Restaurant location
   const [locForm, setLocForm] = useState({ lat: '', lng: '', radius: '300' });
@@ -1352,6 +1394,71 @@ export default function SettingsPage() {
         })}
       </div>
 
+      </div>
+
+      {/* ══ Nhóm Hóa đơn điện tử: cấu hình xuất HĐĐT qua SePay ══ */}
+      <div style={shown('einvoice')}>
+        <div style={{ marginTop: 28 }}>
+          <div style={{ fontWeight: 800, fontSize: '1.05rem', color: '#0f172a', marginBottom: 2 }}>🧾 Hóa đơn điện tử (SePay)</div>
+          <p style={{ margin: '0 0 12px', fontSize: '0.8rem', color: '#6b7280' }}>
+            Cấu hình xuất hóa đơn điện tử tự động. Khóa bí mật (client id / secret) nằm trong file máy chủ, không chỉnh ở đây.
+          </p>
+          {einvLoading && !einvCfg ? (
+            <div style={{ color: '#6b7280', fontSize: '0.85rem' }}>Đang tải cấu hình…</div>
+          ) : !einvCfg || Object.keys(einvCfg).length === 0 ? (
+            <div style={{ color: '#b91c1c', fontSize: '0.85rem' }}>{einvMsg || 'Chưa có cấu hình (chưa áp migration einvoice_sepay.sql).'}</div>
+          ) : (
+            <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: 12, padding: 16, display: 'grid', gap: 16, maxWidth: 560 }}>
+              <div onClick={() => setEinv('enabled', !einvCfg.enabled)} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                <div style={{ position: 'relative', width: 44, height: 24, background: einvCfg.enabled ? '#16a34a' : '#d1d5db', borderRadius: 12, flexShrink: 0, transition: 'background .2s' }}>
+                  <div style={{ position: 'absolute', top: 2, left: einvCfg.enabled ? 22 : 2, width: 20, height: 20, background: 'white', borderRadius: '50%', transition: 'left .2s' }} />
+                </div>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#111827' }}>Bật xuất hóa đơn</div>
+                  <div style={{ fontSize: '0.75rem', color: '#6b7280' }}>{einvCfg.enabled ? 'Đang bật — máy xuất hóa đơn theo lịch' : 'Đang tắt — không xuất hóa đơn'}</div>
+                </div>
+              </div>
+              <div onClick={() => setEinv('draft_mode', !einvCfg.draft_mode)} style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', background: einvCfg.draft_mode ? '#fffbeb' : 'transparent', border: `1px solid ${einvCfg.draft_mode ? '#fde68a' : 'transparent'}`, borderRadius: 10, padding: 8 }}>
+                <div style={{ position: 'relative', width: 44, height: 24, background: einvCfg.draft_mode ? '#f59e0b' : '#d1d5db', borderRadius: 12, flexShrink: 0, transition: 'background .2s' }}>
+                  <div style={{ position: 'absolute', top: 2, left: einvCfg.draft_mode ? 22 : 2, width: 20, height: 20, background: 'white', borderRadius: '50%', transition: 'left .2s' }} />
+                </div>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#111827' }}>Chế độ nháp (Draft)</div>
+                  <div style={{ fontSize: '0.75rem', color: einvCfg.draft_mode ? '#b45309' : '#6b7280' }}>
+                    {einvCfg.draft_mode ? '⚠️ Đang bật — chỉ xuất HÓA ĐƠN NHÁP để test, KHÔNG phát hành thật' : 'Tắt — xuất hóa đơn thật (phát hành, gửi thuế)'}
+                  </div>
+                </div>
+              </div>
+              <label style={{ display: 'block' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#374151', marginBottom: 4 }}>Ngày bắt đầu xuất</div>
+                <input type="date" value={einvCfg.start_date || ''} onChange={e => setEinv('start_date', e.target.value || null)}
+                  style={{ padding: '8px 10px', border: '1px solid #d1d5db', borderRadius: 8, fontSize: '0.85rem' }} />
+                <div style={{ fontSize: '0.72rem', color: '#9ca3af', marginTop: 3 }}>Chỉ xuất cho đơn từ ngày này trở đi (chặn xuất lùi đơn cũ). Để trống = không giới hạn.</div>
+              </label>
+              <label style={{ display: 'block' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#374151', marginBottom: 4 }}>Tài khoản phát hành (provider account id)</div>
+                <input type="text" value={einvCfg.provider_account_id || ''} onChange={e => setEinv('provider_account_id', e.target.value)}
+                  placeholder="vd: be8dabf3-…" style={{ width: '100%', padding: '8px 10px', border: '1px solid #d1d5db', borderRadius: 8, fontSize: '0.85rem', fontFamily: 'monospace' }} />
+              </label>
+              <label style={{ display: 'block' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.84rem', color: '#374151', marginBottom: 4 }}>Tên người mua mặc định</div>
+                <input type="text" value={einvCfg.buyer_name || ''} onChange={e => setEinv('buyer_name', e.target.value)}
+                  placeholder="Khách lẻ" style={{ width: '100%', padding: '8px 10px', border: '1px solid #d1d5db', borderRadius: 8, fontSize: '0.85rem' }} />
+              </label>
+              <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 10, padding: '10px 12px' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.8rem', color: '#475569', marginBottom: 3 }}>⏱️ Lịch chạy (cố định)</div>
+                <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                  Mỗi giờ <b>16:00–23:00</b> + đợt chốt cuối <b>23:45</b> (giờ VN). Lịch nằm trong GitHub Actions (<code>einvoice-run.yml</code>), đổi lịch cần sửa file + deploy — không chỉnh ở đây.
+                </div>
+              </div>
+              {einvMsg && <div style={{ fontSize: '0.82rem', color: einvMsg.startsWith('✅') ? '#15803d' : '#b91c1c' }}>{einvMsg}</div>}
+              <button onClick={saveEinvoiceConfig} disabled={einvSaving}
+                style={{ padding: '10px 20px', background: '#0f172a', color: 'white', border: 'none', borderRadius: 8, cursor: 'pointer', fontSize: '0.86rem', fontWeight: 700, opacity: einvSaving ? 0.7 : 1, justifySelf: 'start' }}>
+                {einvSaving ? 'Đang lưu…' : '💾 Lưu cấu hình'}
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* ══ Nhóm Máy in & QR: máy in, in mã QR dán bàn ══ */}
