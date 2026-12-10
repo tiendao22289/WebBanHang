@@ -402,6 +402,13 @@ test('a transfer table closes only with a photo of the customer screen; cash nee
     [['2026-10/cash-1.jpg', 'Thu ngân', null], ['2026-10/cash-1.jpg', 'Thu ngân', null]]);
 });
 
+test('force_stats=1 (khách xuất HĐĐT) → p_force_stats true để ép bill vào Thống kê', async () => {
+  const state = tableDb();
+  const res = await payTable(load({ state }).api, { force_stats: '1' });
+  assert.equal(res.status, 200);
+  assert.equal(plain(state.rpcCalls)[0][1].p_force_stats, true);
+});
+
 test('a transfer table keeps the customer screen as its transfer photo and passes the card and QR code', async () => {
   const state = tableDb();
   const staff = load({ state });

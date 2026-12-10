@@ -344,12 +344,16 @@ export async function POST(request) {
       if (voucherProblem) return NextResponse.json({ error: voucherProblem, reason: 'voucher_min_bill' }, { status: 409, headers });
       // Lưu ảnh trước: bàn chỉ được đóng khi ảnh đã nằm trong kho.
       const path = hasImage ? await uploadReceiptImage(db, image, method === 'cash' ? 'cash' : 'ck') : null;
-      const { data, error } = await db.rpc('complete_table_payment_atomic', {
+      const rpcArgs = {
         p_table_id: tableId, p_expected_order_ids: orderIds, p_expected_amount: amount, p_payment_method: method,
         p_account_id: accountId, p_hide_stats: form.get('hide_stats') === '1',
         p_staff_id: session.user.id, p_staff_name: session.user.full_name || null,
         p_transaction_code: method === 'transfer' ? String(form.get('transaction_code') || '') || null : null,
-      });
+      };
+      // Khách yêu cầu xuất HĐĐT → ép bill vào Thống kê (không ẩn, không purge), kể cả vượt hạn mức.
+      // Chỉ gửi khi cần (cần bản hàm có p_force_stats) để đơn thường vẫn chạy với hàm gốc 9 tham số.
+      if (form.get('force_stats') === '1') rpcArgs.p_force_stats = true;
+      const { data, error } = await db.rpc('complete_table_payment_atomic', rpcArgs);
       if (error || !data?.success) {
         await removeReceiptImages(db, [path]);
         // Bill đổi món / số tiền lúc thanh toán → trang Bàn đọc lại và cho kiểm tra lại.

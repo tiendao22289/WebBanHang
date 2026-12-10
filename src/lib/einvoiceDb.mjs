@@ -24,6 +24,7 @@ export function makeEinvoiceDb(db) {
         .in('status', ['paid', 'completed'])
         .in('payment_method', ['cash', 'transfer'])
         .or('is_hidden_from_stats.is.null,is_hidden_from_stats.eq.false')
+        .is('einvoice_no', null) // chưa xuất HĐĐT (bỏ qua đơn khách đã xuất trực tiếp lúc thanh toán)
         .neq('customer_phone', 'BAO_BEP')
         .order('created_at', { ascending: true })
         .limit(300);
@@ -58,6 +59,7 @@ export function makeEinvoiceDb(db) {
         .in('status', ['paid', 'completed'])
         .in('payment_method', ['cash', 'transfer'])
         .or('is_hidden_from_stats.is.null,is_hidden_from_stats.eq.false')
+        .is('einvoice_no', null) // đơn đã xuất HĐĐT (vd khách yêu cầu lúc 23:58) không dời sang ngày mới
         .neq('customer_phone', 'BAO_BEP')
         .lt('created_at', dayStartIso)
         .order('created_at', { ascending: true })
