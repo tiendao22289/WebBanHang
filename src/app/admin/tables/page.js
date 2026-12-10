@@ -7838,9 +7838,6 @@ export default function TablesPage() {
                       style={{ width: 20, height: 20, accentColor: '#7c3aed', cursor: 'pointer' }} />
                     <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#6d28d9' }}>🧾 Xuất hóa đơn điện tử</span>
                   </label>
-                  {wantInvoice && qrInvoiceForced && (
-                    <div style={{ marginTop: 6, fontSize: '0.78rem', color: '#7c3aed', fontWeight: 600 }}>✓ QR đã đổi sang thẻ chính — bill sẽ vào Thống kê.</div>
-                  )}
                   {wantInvoice && invoiceBuyer && (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 8, background: 'white', border: '1px solid #ddd6fe', borderRadius: 10, padding: '7px 10px' }}>
                       <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
