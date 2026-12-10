@@ -439,7 +439,10 @@ export default function TablesPage() {
   const [invoiceBuyer, setInvoiceBuyer] = useState(null);       // người mua đã lưu { type, name, legal_name, tax_code, address, email, phone }
   const [buyerModal, setBuyerModal] = useState(null);           // form đang nhập (null = đóng)
   const [invoiceResult, setInvoiceResult] = useState(null);     // { loading, results, error, draft } sau khi xuất
-  useEffect(() => { setCashGiven(''); setWantInvoice(false); setInvoiceBuyer(null); setBuyerModal(null); }, [confirmPayment?.table?.id]);
+  // Chuyển khoản + xuất HĐĐT: nhớ QR gốc (thẻ theo quota) để khôi phục khi bỏ tick; khi tick thì đổi QR sang thẻ chính.
+  const qrOriginalRef = useRef(null);                           // { account, code } QR gốc trước khi ép thẻ chính
+  const [qrInvoiceForced, setQrInvoiceForced] = useState(false); // QR đang là thẻ chính do có HĐĐT
+  useEffect(() => { setCashGiven(''); setWantInvoice(false); setInvoiceBuyer(null); setBuyerModal(null); qrOriginalRef.current = null; setQrInvoiceForced(false); }, [confirmPayment?.table?.id]);
   const [payingHostId, setPayingHostId] = useState(null); // để làm mờ & khoá nút khi đang xử lý
   // Có bản mới thì tab tự tải lại (admin/layout.js) — nhưng không khi còn món nháp chưa gửi ở bất kỳ bàn nào,
   // hay đang gửi món / thanh toán / đóng bàn.
@@ -1460,6 +1463,8 @@ export default function TablesPage() {
       form.set('order_ids', snapshot.bills.map(o => o.id).join(','));
       form.set('amount', String(snapshot.total));
       form.set('method', paymentMethod);
+      // Khách xuất HĐĐT → ép bill vào Thống kê (không ẩn/không purge), kể cả vượt hạn mức.
+      if (proof.wantInvoice) form.set('force_stats', '1');
       if (paymentMethod === 'transfer') {
         form.set('account_id', proof.accountId || '');
         form.set('hide_stats', proof.shouldHideStats ? '1' : '0');
@@ -1942,6 +1947,45 @@ export default function TablesPage() {
     return code;
   }
 
+  // Thẻ chính = thẻ hiển thị (is_visible) đầu tiên theo sort_order — tài khoản vào Thống kê.
+  async function fetchPrimaryVisibleAccount() {
+    const { data, error } = await supabase.from('bank_accounts').select('*')
+      .eq('is_visible', true).eq('is_active', true)
+      .order('sort_order', { ascending: true }).limit(1);
+    if (error) throw error;
+    return (data && data[0]) || null;
+  }
+
+  // Khi tick/bỏ tick Xuất HĐĐT lúc đang mở QR chuyển khoản: đổi QR sang thẻ chính (forced=true)
+  // hoặc khôi phục QR gốc (forced=false). Nhớ QR gốc 1 lần trong qrOriginalRef.
+  async function applyInvoiceQrAccount(forced) {
+    if (!paymentModal || paymentModal.mode !== 'transfer' || !qrAccount) return;
+    const table = paymentModal.table;
+    const total = paymentModal.total;
+    const hostId = table.merged_with || table.id;
+    try {
+      if (forced) {
+        if (qrInvoiceForced) return;
+        const primary = await fetchPrimaryVisibleAccount();
+        if (!primary) { Swal.fire('Thiếu thẻ chính', 'Chưa có thẻ hiển thị (is_visible) để xuất hóa đơn. Báo chủ quán.', 'warning'); return; }
+        if (!qrOriginalRef.current) qrOriginalRef.current = { account: qrAccount, code: transactionCode };
+        const code = await getOrGenerateBillCode(hostId, total, primary.id);
+        setQrAccount({ ...primary, overLimit: false, shouldHideStats: false });
+        if (code) setTransactionCode(code);
+        setQrInvoiceForced(true);
+      } else {
+        if (!qrInvoiceForced) return;
+        const orig = qrOriginalRef.current;
+        if (orig) { setQrAccount(orig.account); setTransactionCode(orig.code || null); }
+        qrOriginalRef.current = null;
+        setQrInvoiceForced(false);
+      }
+    } catch (e) {
+      console.error('[applyInvoiceQrAccount]', e);
+      Swal.fire('Chưa đổi được QR', 'Không lấy được thẻ chính để xuất hóa đơn. Kiểm tra mạng rồi thử lại.', 'error');
+    }
+  }
+
   // ── Smart bank account rotation (strict: no buffer) ──
   async function openPaymentModal(table, total) {
     setTransactionCode(null);
@@ -1970,12 +2014,27 @@ export default function TablesPage() {
 
       const { account, overLimit, shouldHideStats } = await prepareTableStatsPayment(snapshot);
       const finalAcc = account ? { ...account, overLimit, shouldHideStats } : null;
-      setQrAccount(finalAcc);
-
       const code = await getOrGenerateBillCode(snapshot.hostId, snapshot.total, finalAcc?.id || null, snapshot.bills);
+      // Nhớ QR gốc (thẻ theo quota) để khôi phục khi bỏ tick HĐĐT.
+      qrOriginalRef.current = finalAcc ? { account: finalAcc, code } : null;
 
-      if (code) {
-        setTransactionCode(code);
+      // Đã tick xuất HĐĐT + có người mua → ép QR sang thẻ chính ngay (vào Thống kê).
+      if (wantInvoice && invoiceBuyer) {
+        const primary = await fetchPrimaryVisibleAccount().catch(() => null);
+        if (primary) {
+          const pCode = await getOrGenerateBillCode(snapshot.hostId, snapshot.total, primary.id, snapshot.bills);
+          setQrAccount({ ...primary, overLimit: false, shouldHideStats: false });
+          if (pCode) setTransactionCode(pCode);
+          setQrInvoiceForced(true);
+        } else {
+          setQrAccount(finalAcc);
+          if (code) setTransactionCode(code);
+          setQrInvoiceForced(false);
+        }
+      } else {
+        setQrAccount(finalAcc);
+        if (code) setTransactionCode(code);
+        setQrInvoiceForced(false);
       }
     } catch (error) {
       console.error('[openPaymentModal]', error);
@@ -7630,6 +7689,8 @@ export default function TablesPage() {
                     setInvoiceBuyer(clean);
                     setWantInvoice(true);
                     setBuyerModal(null);
+                    // Đang mở QR chuyển khoản → đổi QR sang thẻ chính để bill vào Thống kê.
+                    if (paymentModal?.mode === 'transfer') applyInvoiceQrAccount(true);
                   }}
                   style={{ flex: 1, padding: '12px', borderRadius: 10, border: 'none', background: canSave ? '#7c3aed' : '#ddd6fe', color: 'white', fontWeight: 800, fontSize: '0.95rem', cursor: canSave ? 'pointer' : 'not-allowed' }}>
                   💾 Lưu
@@ -7761,6 +7822,35 @@ export default function TablesPage() {
                   </div>
                 </div>
                 )}
+              </div>
+
+              {/* Xuất hóa đơn điện tử — tick thì đổi QR sang thẻ chính để bill vào Thống kê */}
+              <div style={{ padding: '0 18px 10px' }}>
+                <div style={{ border: `1.5px solid ${wantInvoice ? '#a78bfa' : '#e5e7eb'}`, background: wantInvoice ? '#faf5ff' : '#fff', borderRadius: 14, padding: '10px 12px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={wantInvoice}
+                      onChange={e => {
+                        const on = e.target.checked;
+                        setWantInvoice(on);
+                        if (on) { if (!invoiceBuyer) setBuyerModal(makeBuyerDraft(null)); else applyInvoiceQrAccount(true); }
+                        else applyInvoiceQrAccount(false);
+                      }}
+                      style={{ width: 20, height: 20, accentColor: '#7c3aed', cursor: 'pointer' }} />
+                    <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#6d28d9' }}>🧾 Xuất hóa đơn điện tử</span>
+                  </label>
+                  {wantInvoice && qrInvoiceForced && (
+                    <div style={{ marginTop: 6, fontSize: '0.78rem', color: '#7c3aed', fontWeight: 600 }}>✓ QR đã đổi sang thẻ chính — bill sẽ vào Thống kê.</div>
+                  )}
+                  {wantInvoice && invoiceBuyer && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 8, background: 'white', border: '1px solid #ddd6fe', borderRadius: 10, padding: '7px 10px' }}>
+                      <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#111827', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                        {invoiceBuyer.type === 'company' ? '🏢 ' : '👤 '}{invoiceBuyer.name || invoiceBuyer.legal_name}
+                      </div>
+                      <button type="button" onClick={() => setBuyerModal(makeBuyerDraft(invoiceBuyer))}
+                        style={{ flexShrink: 0, padding: '5px 10px', borderRadius: 999, border: '1px solid #c4b5fd', background: 'white', color: '#6d28d9', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}>Sửa</button>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Confirm button */}

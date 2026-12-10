@@ -301,8 +301,18 @@ export default function StatsPage() {
         currentDayTotal += totalBill;
         monthTotal += totalBill;
 
-        const rowBill = sheet.addRow([null, dateStr, `${billId} - Doanh thu bán hàng (${payment})`, totalBill]);
+        // Cột A "Số hiệu" = ký hiệu hóa đơn điện tử (6 ký tự, vd "2C26TSE-100185" → "C26TSE":
+        // bỏ mẫu số "2" đứng đầu, bỏ số hóa đơn). Chỉ bill đã xuất HĐĐT mới có; chưa xuất để trống.
+        const einvoiceSymbol = (() => {
+          const raw = order.einvoiceNo ? String(order.einvoiceNo) : '';
+          if (!raw.includes('-')) return null;            // chỉ có số trần, không có ký hiệu → bỏ trống
+          let sym = raw.split('-')[0].trim();             // "2C26TSE"
+          if (/^\d/.test(sym)) sym = sym.slice(1);        // bỏ mẫu số đầu → "C26TSE"
+          return sym || null;
+        })();
+        const rowBill = sheet.addRow([einvoiceSymbol, dateStr, `${billId} - Doanh thu bán hàng (${payment})`, totalBill]);
         rowBill.getCell(4).numFmt = '#,##0 "VND"';
+        rowBill.getCell(1).numFmt = '@'; // số hiệu là chữ, giữ nguyên, không để Excel hiểu thành số
         styleReportRow(rowBill, { bold: true });
 
         if (order.order_items && order.order_items.length > 0) {
