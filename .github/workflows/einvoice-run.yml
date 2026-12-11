@@ -1,14 +1,19 @@
 name: E-invoice Run
-# Xuất hóa đơn điện tử: quét bill chưa xuất rồi gửi + poll. Chạy mỗi giờ
-# 16:00–23:00 (giờ VN), một lần chốt cuối 23:50, và một đợt chốt 02:00 sáng
-# (rollover: dời đơn sót của ngày cũ sang 00:05 ngày mới rồi xuất hết — khách
-# ngồi qua nửa đêm). GitHub cron tính theo UTC (VN = UTC+7), không theo giờ runner.
+# Xuất hóa đơn điện tử: quét bill chưa xuất rồi gửi + poll.
+#
+# LỊCH TỰ ĐỘNG đã chuyển sang Windows Task Scheduler trên máy quán (chạy dưới SYSTEM,
+# sống qua reboot) — các task WebBanHang-Einvoice-Hourly / -Final / -Rollover chạy
+# `C:\Tool\SupabaseLocal\einvoice-run.cjs` mỗi giờ 16–23h + 23:50 + 02:00 theo giờ máy.
+# Lý do: GitHub schedule cron hay bị trễ/bỏ đợt (best-effort), từng làm sót đơn.
+# Ở đây chỉ còn NÚT CHẠY TAY dự phòng (workflow_dispatch), dùng khi task trên máy lỗi.
 on:
-  schedule:
-    - cron: '0 9-16 * * *'    # 16:00–23:00 giờ VN
-    - cron: '50 16 * * *'     # 23:50 giờ VN (đợt chốt cuối trong ngày)
-    - cron: '0 19 * * *'      # 02:00 sáng giờ VN (đợt chốt rollover sang ngày mới)
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Đợt quét (normal = mỗi giờ, final = chốt cuối ngày, rollover = chốt 02:00)'
+        type: choice
+        default: normal
+        options: [normal, final, rollover]
 permissions:
   contents: read
 # Xếp hàng sau lần deploy đang chạy (web khởi động lại lúc deploy).
@@ -26,12 +31,12 @@ jobs:
           persist-credentials: false
           ref: ${{ github.sha }}
       - name: Issue pending e-invoices
-        # Đợt 23:50 (cron '50 16 * * *') là đợt chốt cuối ngày → --final: quét hết đơn còn lại,
-        # bỏ đệm 5 phút. Đợt 02:00 sáng (cron '0 19 * * *') → --rollover: dời đơn sót của ngày
-        # cũ sang 00:05 ngày mới rồi quét hết. Dùng cron nào kích hoạt, không dựa đồng hồ runner.
+        # Chạy tay: mode=final → --final (chốt cuối ngày, bỏ đệm 5 phút, quét hết đơn còn lại);
+        # mode=rollover → --rollover (dời đơn sót ngày cũ sang 00:05 ngày mới rồi quét hết);
+        # mode=normal → quét thường. Lịch tự động nằm ở Task Scheduler máy quán, không ở đây.
         env:
-          EINVOICE_FINAL: ${{ github.event.schedule == '50 16 * * *' && '--final' || '' }}
-          EINVOICE_ROLLOVER: ${{ github.event.schedule == '0 19 * * *' && '--rollover' || '' }}
+          EINVOICE_FINAL: ${{ github.event.inputs.mode == 'final' && '--final' || '' }}
+          EINVOICE_ROLLOVER: ${{ github.event.inputs.mode == 'rollover' && '--rollover' || '' }}
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
           & node scripts/einvoice-run.cjs 'C:\Tool\SupabaseLocal\production.env' $env:EINVOICE_FINAL $env:EINVOICE_ROLLOVER
